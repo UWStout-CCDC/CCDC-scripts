@@ -11,11 +11,11 @@
 #   - 2022 AD         (Private: 172.20.240.100  | Public: 172.25.<team+20>.100)
 #   - 2019 MSSQL      (Private: 172.20.240.120  | Public: 172.25.<team+20>.120)
 #
-# Scored Services Covered (22 total):
+# Scored Services Covered (23 total):
 #   ad-dns, ad-ping, ad-winrm,
 #   ecomm-http, ecomm-https, ecomm-ping, ecomm-ssh,
 #   mssql-mssql, mssql-ping, mssql-rdp, mssql-smb,
-#   splunk-mgmt, splunk-ping, splunk-query, splunk-ssh, splunk-web,
+#   splunk-mgmt, splunk-ntp, splunk-ping, splunk-query, splunk-ssh, splunk-web,
 #   webmail-imap, webmail-ping, webmail-pop3, webmail-roundcube, webmail-smtp, webmail-ssh
 
 import sys
@@ -141,7 +141,7 @@ set address EcommPublic ip-netmask 172.25.{team_num}.10/32
 set address EmailPrivate ip-netmask 172.20.240.15/32
 set address EmailPublic ip-netmask 172.25.{team_num}.15/32
 
-# Debian Splunk (Splunk Web 8000, Splunk Mgmt 8089, SSH)
+# Debian Splunk (Splunk Web 8000, Splunk Mgmt 8089, SSH, NTP 123)
 set address SplunkPrivate ip-netmask 172.20.240.20/32
 set address SplunkPublic ip-netmask 172.25.{team_num}.20/32
 
@@ -289,10 +289,13 @@ set rulebase security rules AllowEcomm-AppID action allow from {ext_zone} to {in
 #         webmail-roundcube (web-browsing:80, ssl:443), webmail-ssh (ssh:22), and SSL wrapper ports (ssl:465,993,995)
 set rulebase security rules AllowEmail-AppID action allow from {ext_zone} to {int_zone} source any destination EmailPrivate application [ smtp pop3 imap web-browsing ssl ssh ] service application-default {inbound_threat_cmd}
 
-# 3. Debian Splunk: SSH, Web GUI & REST Mgmt API (App-ID)
-# Covers: splunk-ssh (ssh:22), splunk-web (8000), splunk-mgmt (8089), splunk-query (8000/8089)
+# 3. Debian Splunk: SSH, Web GUI, REST Mgmt API & NTP
+# Covers: splunk-ssh (ssh:22), splunk-web (8000), splunk-mgmt (8089), splunk-query (8000/8089), splunk-ntp (ntp:123)
 set rulebase security rules AllowSplunk-SSH-AppID action allow from {ext_zone} to {int_zone} source any destination SplunkPrivate application [ ssh ] service application-default {inbound_threat_cmd}
 set rulebase security rules AllowSplunk-WebMgmt-AppID action allow from {ext_zone} to {int_zone} source any destination SplunkPrivate application [ splunk web-browsing ssl ] service [ svc-splunk-web svc-splunk-mgmt ] {inbound_threat_cmd}
+set rulebase security rules AllowSplunk-NTP-AppID action allow from any to {int_zone} source any destination SplunkPrivate application ntp service application-default {inbound_threat_cmd}
+# Enabled by default: port-based UDP/123 rule for Splunk NTP due to intermittent App-ID classification failures
+set rulebase security rules AllowSplunk-NTP-CustomFallback action allow from any to {int_zone} source any destination SplunkPrivate service svc-ntp application any {inbound_threat_cmd}
 
 # 4. Windows 2022 AD: Active Directory & Domain Services (App-ID)
 # Covers: ad-dns (dns:53), ad-winrm (windows-remote-management:5985,5986), LDAP/LDAPS (ldap/ssl:389,636),
@@ -320,6 +323,7 @@ if enable_custom_fallback:
 # =====================================================================
 set rulebase security rules AllowEcomm-CustomFallback action allow from {ext_zone} to {int_zone} source any destination EcommPrivate service [ svc-http svc-https svc-ssh ] application any disabled yes
 set rulebase security rules AllowEmail-CustomFallback action allow from {ext_zone} to {int_zone} source any destination EmailPrivate service [ svc-smtp svc-pop3 svc-imap svc-http svc-https svc-ssh ] application any disabled yes
+# Splunk backup custom rule covers Web/Mgmt/SSH only (Splunk NTP has its own enabled rule above)
 set rulebase security rules AllowSplunk-CustomFallback action allow from {ext_zone} to {int_zone} source any destination SplunkPrivate service [ svc-splunk-web svc-splunk-mgmt svc-ssh ] application any disabled yes
 set rulebase security rules AllowAD-CustomFallback action allow from {ext_zone} to {int_zone} source any destination ADPrivate service grp-ad-services application any disabled yes
 set rulebase security rules AllowMSSQL-CustomFallback action allow from {ext_zone} to {int_zone} source any destination MSSQLPrivate service [ svc-mssql svc-rdp svc-smb ] application any disabled yes
@@ -487,6 +491,7 @@ if enable_auto_updates:
     print("    - Automated Dynamic Updates ENABLED: Scheduled hourly to download and install latest threats.")
 print("    - Backup Custom Service rules (port-only) are set to DISABLED ('disabled yes') by default")
 print("      to prevent permissive bypass and eliminate red team tunneling over allowed ports.")
+print("      (Exception: AllowSplunk-NTP-CustomFallback for UDP/123 is ENABLED by default for scoring reliability.)")
 print("    - If a scoring probe fails due to synthetic payload classification:")
 print("        * In GUI: Go to Policies -> Security Rules -> Click checkmark to enable the specific fallback rule.")
 print("        * In CLI: set rulebase security rules <RuleName> disabled no ; commit")
