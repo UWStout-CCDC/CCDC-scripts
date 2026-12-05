@@ -401,40 +401,40 @@ set profiles dos-protection CCDC_Protection type aggregate flood other-ip enable
 set profiles dos-protection CCDC_Protection type aggregate flood icmpv6 enable yes
 set profiles dos-protection CCDC_Protection type aggregate flood tcp-syn enable yes
 
-set rulebase dos rules Ecomm-DOS from [ {ext_zone} ]
-set rulebase dos rules Ecomm-DOS to [ {int_zone} ]
+set rulebase dos rules Ecomm-DOS from zone {ext_zone}
+set rulebase dos rules Ecomm-DOS to zone {int_zone}
 set rulebase dos rules Ecomm-DOS source [ any ]
 set rulebase dos rules Ecomm-DOS destination [ EcommPrivate ]
 set rulebase dos rules Ecomm-DOS service [ any ]
 set rulebase dos rules Ecomm-DOS action protect
 set rulebase dos rules Ecomm-DOS protection aggregate profile CCDC_Protection
 
-set rulebase dos rules Email-DOS from [ {ext_zone} ]
-set rulebase dos rules Email-DOS to [ {int_zone} ]
+set rulebase dos rules Email-DOS from zone {ext_zone}
+set rulebase dos rules Email-DOS to zone {int_zone}
 set rulebase dos rules Email-DOS source [ any ]
 set rulebase dos rules Email-DOS destination [ EmailPrivate ]
 set rulebase dos rules Email-DOS service [ any ]
 set rulebase dos rules Email-DOS action protect
 set rulebase dos rules Email-DOS protection aggregate profile CCDC_Protection
 
-set rulebase dos rules Splunk-DOS from [ {ext_zone} ]
-set rulebase dos rules Splunk-DOS to [ {int_zone} ]
+set rulebase dos rules Splunk-DOS from zone {ext_zone}
+set rulebase dos rules Splunk-DOS to zone {int_zone}
 set rulebase dos rules Splunk-DOS source [ any ]
 set rulebase dos rules Splunk-DOS destination [ SplunkPrivate ]
 set rulebase dos rules Splunk-DOS service [ any ]
 set rulebase dos rules Splunk-DOS action protect
 set rulebase dos rules Splunk-DOS protection aggregate profile CCDC_Protection
 
-set rulebase dos rules AD-DOS from [ {ext_zone} ]
-set rulebase dos rules AD-DOS to [ {int_zone} ]
+set rulebase dos rules AD-DOS from zone {ext_zone}
+set rulebase dos rules AD-DOS to zone {int_zone}
 set rulebase dos rules AD-DOS source [ any ]
 set rulebase dos rules AD-DOS destination [ ADPrivate ]
 set rulebase dos rules AD-DOS service [ any ]
 set rulebase dos rules AD-DOS action protect
 set rulebase dos rules AD-DOS protection aggregate profile CCDC_Protection
 
-set rulebase dos rules MSSQL-DOS from [ {ext_zone} ]
-set rulebase dos rules MSSQL-DOS to [ {int_zone} ]
+set rulebase dos rules MSSQL-DOS from zone {ext_zone}
+set rulebase dos rules MSSQL-DOS to zone {int_zone}
 set rulebase dos rules MSSQL-DOS source [ any ]
 set rulebase dos rules MSSQL-DOS destination [ MSSQLPrivate ]
 set rulebase dos rules MSSQL-DOS service [ any ]
