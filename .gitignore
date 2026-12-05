@@ -1,4 +1,6 @@
 **/~$*
 windows/tests
+windows/tests/*
 windows/md
+windows/md/*
 .DS_Store
