@@ -264,8 +264,8 @@ commands += f"""
 set rulebase security rules BlockUnauthorizedDNS action drop from {int_zone} to {ext_zone} source any destination any service [ svc-dns-udp svc-dns-tcp ] application any
 
 # Outbound Internet Access for Web & Package Managers (App-ID Rule)
-# Supports web browsing, apt, dnf/yum, winget/ms-update, git, and OCSP certificate validation
-set rulebase security rules AllowInternetOutbound-AppID action allow from {int_zone} to {ext_zone} source any destination any application [ web-browsing ssl apt-get yum ms-update git ocsp ] service application-default {outbound_threat_cmd}
+# Supports web browsing, apt, dnf/yum, winget/ms-update, git, OCSP certificate validation, and Malwarebytes
+set rulebase security rules AllowInternetOutbound-AppID action allow from {int_zone} to {ext_zone} source any destination any application [ web-browsing ssl apt-get yum ms-update git ocsp malwarebytes ] service application-default {outbound_threat_cmd}
 """
 
 if enable_custom_fallback:
