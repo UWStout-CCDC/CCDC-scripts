@@ -13,13 +13,6 @@ Write-Host "| | /| / / / __ \/ __  / __ \ | /| / / ___/  / /   / / _ \/ __ `/ __
 Write-Host "| |/ |/ / / / / / /_/ / /_/ / |/ |/ (__  )  / /___/ /  __/ /_/ / / / /  __/ /    "
 Write-Host "|__/|__/_/_/ /_/\__,_/\____/|__/|__/____/   \____/_/\___/\__,_/_/ /_/\___/_/  "
 
-$site = "UWStout-CCDC/CCDC-scripts" # Change when changing repo
-New-Item -Path "C:\CCDC" -ItemType Directory
-New-Item -Path "C:\CCDC\tools-Windows" -ItemType Directory
-New-Item -Path "C:\CCDC\DNS" -ItemType Directory
-$ccdcPath = "C:\CCDC"
-$env:Path += ";C:\CCDC"
-
 # Prompt for new administrator password and confirmation
 try {
     do {
@@ -45,42 +38,6 @@ try {
     Write-Host "An error occurred while changing the administrator password: $_"
     Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
 }
-
-
-# Rotate Kerberos account password
-try {
-    $count = 0;
-    while ($count -lt 3) {
-        Write-Host "Rotating Kerberos account password..."
-        $password = ""
-        $letterNumberArray = @('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '1', '2', '3', '4', '5', '6', '7', '8','9','0', '!', '@', '#', '$', '%', '^', '&', '*')
-        for(($counter=0); $counter -lt 20; $counter++)
-        {
-        $randomCharacter = get-random -InputObject $letterNumberArray
-        $password += $randomCharacter
-        }
-
-        $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
-        $krbtgt = Get-LocalUser -Name "krbtgt"
-        Set-LocalUser -Name $krbtgt -Password $securePassword
-        $count++
-    }
-    
-    Write-Host "--------------------------------------------------------------------------------"
-    Write-Host "Kerberos account password rotated successfully."
-    Write-Host "--------------------------------------------------------------------------------"
-} catch {
-    Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-    Write-Host "An error occurred while rotating Kerberos password: $_"
-    Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-}
-
-
-# Download the install script
-$path = "$ccdcPath\Installs.ps1"
-Write-Host "Downloading install script..."
-Invoke-WebRequest "https://github.com/$site/raw/refs/heads/main/Installs.ps1" -OutFile $path
-
 
 
 # Initialize the global jobs array
@@ -163,6 +120,7 @@ Start-LoggedJob -JobName "Configure Windows Firewall" -ScriptBlock {
         New-NetFirewallRule -DisplayName "Allow Inbound ICMPv4 Echo" -Direction Inbound -Protocol ICMPv4 -IcmpType 8 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Inbound ICMPv6 Echo" -Direction Inbound -Protocol ICMPv6 -IcmpType 128 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Inbound SMB (TCP 445)" -Direction Inbound -Protocol TCP -LocalPort 445 -Action Allow -Profile Any
+        New-NetFirewallRule -DisplayName "Allow Inbound SMB (UDP 139)" -Direction Inbound -Protocol UDP -LocalPort 139 -Action Allow -Profile Any
         
         # Outbound rules
         New-NetFirewallRule -DisplayName "Allow Outbound Web (TCP 80,443)" -Direction Outbound -Protocol TCP -RemotePort 80,443 -Action Allow -Profile Any
@@ -170,7 +128,7 @@ Start-LoggedJob -JobName "Configure Windows Firewall" -ScriptBlock {
         New-NetFirewallRule -DisplayName "Allow Outbound DNS (TCP 53)" -Direction Outbound -Protocol TCP -RemotePort 53 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Outbound Kerberos (TCP 88,464)" -Direction Outbound -Protocol TCP -RemotePort 88,464 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Outbound Kerberos (UDP 88,464)" -Direction Outbound -Protocol UDP -RemotePort 88,464 -Action Allow -Profile Any
-        New-NetFirewallRule -DisplayName "Allow Outbound LDAP (TCP 389,636,3268,3269)" -Direction Outbound -Protocol TCP -RemotePort 389,636,3268,3269 -Action Allow -Profile Any
+        New-NetFirewallRule -DisplayName "Allow Outbound LDAP (TCP 389,636,3268,3269)" -Direction Outbound -Protocol TCP -RemotePort 135,139,389,636,3268,3269 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Outbound LDAP (UDP 389)" -Direction Outbound -Protocol UDP -RemotePort 389 -Action Allow -Profile Any
         New-NetFirewallRule -DisplayName "Allow Outbound NTP (UDP 123)" -Direction Outbound -Protocol UDP -RemotePort 123 -Action Allow -Profile Any
 
@@ -181,22 +139,6 @@ Start-LoggedJob -JobName "Configure Windows Firewall" -ScriptBlock {
         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
         Write-Host "An error occurred while configuring Windows Firewall: $_"
         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-    }
-}
-
-
-
-# Configure Remote Desktop settings (disable if not needed)
-Start-LoggedJob -JobName "Disable Remote Desktop" -ScriptBlock {
-    try {
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Ser\ver' -Name "fDenyTSConnections" -Value 1
-        Write-Host "--------------------------------------------------------------------------------"
-        Write-Host "Remote Desktop Protocol disabled."
-        Write-Host "--------------------------------------------------------------------------------"
-    } catch {
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++" 
-        Write-Host "An error occurred while disabling Remote Desktop: $_"
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++" 
     }
 }
 
@@ -252,128 +194,7 @@ Start-LoggedJob -JobName "Enable Audit Policies" -ScriptBlock {
     }
 }
 
-# Secure and backup DNS to ccdc folder NOTE TO SELF: figure out how to restore
-# Start-LoggedJob -JobName "Secure and Backup DNS" -ScriptBlock { back up manually
-#     try {
-#         dnscmd.exe /Config /SocketPoolSize 10000
-#         dnscmd.exe /Config /CacheLockingPercent 100
-#         dnscmd.exe /ZoneExport $zone "$ccdcPath\DNS\$zone.dns"
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "DNS secured and backed up."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while securing and backing up DNS: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-
-
-# Block credential dumping
-# Start-LoggedJob -JobName "Block Credential Dumping" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"
-#         Set-ItemProperty -Path $regPath -Name "NoLmHash" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "LimitBlankPasswordUse" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "RestrictAnonymous" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "RestrictAnonymousSAM" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "EveryoneIncludesAnonymous" -Value 0
-#         Set-ItemProperty -Path $regPath -Name "NoDefaultAdminShares" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoLMAuthentication" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionShares" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionUsername" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionPassword" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoSaveSettings" -Value 1
-        
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"
-#         Set-ItemProperty -Path $regPath -Name "AutoShareWks" -Value 0
-#         Set-ItemProperty -Path $regPath -Name "AutoShareServer" -Value 0
-#         Set-ItemProperty -Path $regPath -Name "RestrictNullSessAccess" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NullSessionPipes" -Value ""
-#         Set-ItemProperty -Path $regPath -Name "NullSessionShares" -Value ""
-#         Set-ItemProperty -Path $regPath -Name "Samba" -Value 0
-
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"
-#         Set-ItemProperty -Path $regPath -Name "EnableSecuritySignature" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "RequireSecuritySignature" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "EnablePlainTextPassword" -Value 0
-        
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "Credential dumping blocked."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++" 
-#         Write-Host "An error occurred while blocking credential dumping: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++" 
-#     }
-# }
-
-# # disable remote sign in
-# Start-LoggedJob -JobName "Disable Remote Sign-in" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
-#         Set-ItemProperty -Path $regPath -Name "EnableLUA" -Value 0
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "Remote sign-in disabled."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while disabling remote sign-in: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-
-# # Enable LSA Protection, restrict debug privileges, disable WDigest
-# Start-LoggedJob -JobName "Enable LSA Protection" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"
-#         Set-ItemProperty -Path $regPath -Name "LsaCfgFlags" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "RunAsPPL" -Value 1
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "LSA Protection enabled."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while enabling LSA Protection: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-# Start-LoggedJob -JobName "Restrict Debug Privileges" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"
-#         Set-ItemProperty -Path $regPath -Name "RestrictAnonymous" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "RestrictAnonymousSAM" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "EveryoneIncludesAnonymous" -Value 0
-#         Set-ItemProperty -Path $regPath -Name "NoDefaultAdminShares" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoLMAuthentication" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionShares" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionUsername" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoNullSessionPassword" -Value 1
-#         Set-ItemProperty -Path $regPath -Name "NoSaveSettings" -Value 1
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "Debug privileges restricted."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while restricting debug privileges: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-# Start-LoggedJob -JobName "Disable WDigest" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"
-#         Set-ItemProperty -Path $regPath -Name "UseLogonCredential" -Value 0
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "WDigest disabled."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while disabling WDigest: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-
-# disable powershell remoting
+# Disable powershell remoting
 Start-LoggedJob -JobName "Disable PowerShell Remoting" -ScriptBlock {
     try {
         # Disable PSRemoting
@@ -400,85 +221,6 @@ Start-LoggedJob -JobName "Disable PowerShell Remoting" -ScriptBlock {
     }
 }
 
-# Configuring Defender
-Start-LoggedJob -JobName "Configure Windows Defender Exploit Guard" -ScriptBlock {
-    try {
-        Set-MpPreference -EnableControlledFolderAccess Enabled
-        
-        # Configure system-level mitigations
-        Set-ProcessMitigation -System -Enable DEP, SEHOP, ForceRelocateImages, BottomUp, HighEntropy
-        
-        # Configure attack surface reduction rules
-        Set-MpPreference -AttackSurfaceReductionRules_Ids @(
-            "D4F940AB-401B-4EFC-AADC-AD5F3C50688A",  # Block executable content from email and webmail clients
-            "3B576869-A4EC-4529-8536-B80A7769E899",  # Block executable content from Office files
-            "75668C1F-73B5-4CF0-BB93-3ECF5CB7CC84",  # Block credential stealing from LSASS
-            "D1E49AAC-8F56-4280-B9BA-993A6D77406C"   # Block executable content from Office files that contain macros
-        )
-        Set-MpPreference -AttackSurfaceReductionRules_Actions @("Enable", "Enable", "Enable", "Enable")
-        
-        Write-Host "--------------------------------------------------------------------------------"
-        Write-Host "Windows Defender Exploit Guard configured."
-        Write-Host "--------------------------------------------------------------------------------"
-    } catch {
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-        Write-Host "An error occurred while configuring Windows Defender Exploit Guard: $_"
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-    }
-}
-# Start-LoggedJob -JobName "Enable Windows Defender Credential Guard" -ScriptBlock {
-#     try {
-#         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard' -Name "EnableVirtualizationBasedSecurity" -Value 1
-#         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name "LsaCfgFlags" -Value 1
-#         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name "RunAsPPL" -Value 1
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "Windows Defender Credential Guard enabled."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while enabling Windows Defender Credential Guard: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-
-## Reminder to look into theese two later
-# Start-LoggedJob -JobName "Patch Mimikatz" -ScriptBlock {
-#     try {
-#         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"
-#         if (Test-Path $regPath) {
-#             Set-ItemProperty -Path $regPath -Name "UseLogonCredential" -Value 0
-#         }
-#         Write-Host "--------------------------------------------------------------------------------"
-#         Write-Host "Mimikatz patched."
-#         Write-Host "--------------------------------------------------------------------------------"
-#     } catch {
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#         Write-Host "An error occurred while patching Mimikatz: $_"
-#         Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-#     }
-# }
-
-Start-LoggedJob -JobName "Patch DCSync Vulnerability" -ScriptBlock {
-    try {
-        Import-Module ActiveDirectory
-        $permissions = Get-ACL "AD:\$((Get-ADDomain))" | Select-Object -ExpandProperty Access
-        $criticalPermissions = $permissions | Where-Object { $_.ObjectType -eq "19195a5b-6da0-11d0-afd3-00c04fd930c9" -or $_.ObjectType -eq "4c164200-20c0-11d0-a768-00aa006e0529" }
-        foreach ($permission in $criticalPermissions) {
-            if ($permission.ActiveDirectoryRights -match "Replicating Directory Changes") {
-                Write-Host "Removing Replicating Directory Changes permission from $($permission.IdentityReference)"
-                $permissions.RemoveAccessRule($permission)
-            }
-        }
-        Set-ACL -Path "AD:\$((Get-ADDomain))" -AclObject $permissions
-        Write-Host "--------------------------------------------------------------------------------"
-        Write-Host "DCSync vulnerability patched."
-        Write-Host "--------------------------------------------------------------------------------"
-    } catch {
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-        Write-Host "An error occurred while patching DCSync vulnerability: $_"
-        Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-    }
-}
 
 ## Make sure the only SMB allowed is SMBv2 (we hate SMBv1)
 Start-LoggedJob -JobName "Force the Good SMB" -ScriptBlock {
