@@ -4,3 +4,5 @@ windows/tests/*
 windows/md
 windows/md/*
 .DS_Store
+windows/paladwin.ps1
+windows/sheds-notes.md
