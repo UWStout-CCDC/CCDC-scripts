@@ -1,0 +1,30 @@
+# Postfix master process configuration file (minimised).
+# See master(5). Run "postfix reload" after editing.
+#
+# ==========================================================================
+# service type  private unpriv  chroot  wakeup  maxproc command + args
+#               (yes)   (yes)   (no)    (never) (100)
+# ==========================================================================
+# Inbound SMTP (port 25)
+smtp      inet  n       -       y       -       -       smtpd
+
+# Core queue / internal services
+pickup    unix  n       -       y       60      1       pickup
+cleanup   unix  n       -       y       -       0       cleanup
+qmgr      unix  n       -       n       300     1       qmgr
+rewrite   unix  -       -       y       -       -       trivial-rewrite
+bounce    unix  -       -       y       -       0       bounce
+defer     unix  -       -       y       -       0       bounce
+trace     unix  -       -       y       -       0       bounce
+flush     unix  n       -       y       1000?   0       flush
+proxymap  unix  -       -       n       -       -       proxymap
+showq     unix  n       -       y       -       -       showq
+error     unix  -       -       y       -       -       error
+retry     unix  -       -       y       -       -       error
+anvil     unix  -       -       y       -       1       anvil
+scache    unix  -       -       y       -       1       scache
+
+# Delivery agents
+smtp      unix  -       -       y       -       -       smtp
+local     unix  -       n       n       -       -       local
+lmtp      unix  -       -       y       -       -       lmtp

@@ -1,0 +1,10 @@
+Port 22
+UsePAM yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitRootLogin no
+AuthorizedKeysFile .ssh/authorized_keys
+# idk if this is scored but it isn't in our practice environment
+Subsystem sftp /usr/lib/openssh/sftp-server
+AllowUsers ssh_scoring

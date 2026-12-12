@@ -1,0 +1,12 @@
+127.0.0.1 webmail localhost localhost.local webmail.underpressure.local
+
+# AD Devices
+172.20.240.100 ad-dns.underpressure.local ad-dns underpressure.local
+172.20.240.120 mssql.underpressure.local mssql
+
+# IPv6
+::1     localhost ip6-localhost ip6-loopback
+fe00::0 ip6-localnet
+ff00::0 ip6-mcastprefix
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
