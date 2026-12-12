@@ -1,0 +1,3 @@
+@include common-auth
+@include common-account
+session required pam_mkhomedir.so skel=/etc/skel umask=0077
