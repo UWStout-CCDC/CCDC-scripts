@@ -966,7 +966,7 @@ function Start-PaladwinTui {
                 $name = $sections[$k]
                 if ($badges.ContainsKey($name) -and $badges[$name] -gt 0) { "$name ($($badges[$name])!)" } else { $name }
             })
-            $prevSel = [Math]::Max(0, [Math]::Min($sections.Count - 1, $navList.SelectedItem))
+            $prevSel = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $script:SuppressNavEvent = $true
             try {
                 $navList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$navLabels)
@@ -992,7 +992,7 @@ function Start-PaladwinTui {
                 "Audit : $apOk/$($s.AuditPolicy.Count) OK | Scrape: $($s.Scraper.Count) | Bkup: $($s.Backups.Count)"
             ) -join "`n"
 
-            $i = [Math]::Max(0, [Math]::Min($sections.Count - 1, $navList.SelectedItem))
+            $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
             $listBox.Title = $sec
             $lines = @(Get-SectionLines -State $s -Section $sec | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine })
@@ -1000,17 +1000,29 @@ function Start-PaladwinTui {
             $itemList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$lines)
         }
 
+        $navList.SelectedItem = 0
         $script:SuppressNavEvent = $false
-        $navList.Add_SelectedItemChanged({ if (-not $script:SuppressNavEvent) { & $renderView } })
-        $btnRefresh.Add_Accepted({
+        $bindEvent = {
+            param($Target, [string[]]$Names, [scriptblock]$Handler)
+            foreach ($name in $Names) {
+                $method = "add_$name"
+                if ($Target.PSObject.Methods[$method]) {
+                    $null = $Target."$method"($Handler)
+                    return $name
+                }
+            }
+            throw "Control $($Target.GetType().FullName) lacks expected events: $($Names -join ', ')"
+        }
+        $null = & $bindEvent $navList @('ValueChanged', 'SelectedItemChanged') { if (-not $script:SuppressNavEvent) { & $renderView } }
+        $null = & $bindEvent $btnRefresh @('Accepted', 'Accepting', 'Clicked') {
             $statusLabel.Text = 'Refreshing full inventory...'
             Update-MonitorState -State $MonitorState
             $script:CurrentState = Get-PaladwinState -SessionContext $SessionContext -MonitorState $MonitorState
             & $updateNavBadges
             & $renderView
             $statusLabel.Text = "Refreshed at $($script:CurrentState.CollectedUtc)"
-        })
-        $btnDnsBackup.Add_Accepted({
+        }
+        $null = & $bindEvent $btnDnsBackup @('Accepted', 'Accepting', 'Clicked') {
             try {
                 $res = Backup-DnsConfiguration -BackupRoot $script:Workspace.BackupsDirectory
                 $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
@@ -1018,8 +1030,8 @@ function Start-PaladwinTui {
                 & $renderView
                 $statusLabel.Text = "DNS backup saved: $($res.Directory)"
             } catch { $statusLabel.Text = "DNS backup failed: $($_.Exception.Message)" }
-        })
-        $btnWinRmBackup.Add_Accepted({
+        }
+        $null = & $bindEvent $btnWinRmBackup @('Accepted', 'Accepting', 'Clicked') {
             try {
                 $res = Backup-WinRmConfiguration -BackupRoot $script:Workspace.BackupsDirectory
                 $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
@@ -1027,8 +1039,8 @@ function Start-PaladwinTui {
                 & $renderView
                 $statusLabel.Text = "WinRM backup saved: $($res.Directory)"
             } catch { $statusLabel.Text = "WinRM backup failed: $($_.Exception.Message)" }
-        })
-        $btnAudit.Add_Accepted({
+        }
+        $null = & $bindEvent $btnAudit @('Accepted', 'Accepting', 'Clicked') {
             try {
                 $null = Set-AuditPolicyBaseline -ActionsFile $script:Workspace.ActionsFile
                 $script:CurrentState.AuditPolicy = @(Get-AuditPolicyStatus)
@@ -1036,14 +1048,14 @@ function Start-PaladwinTui {
                 & $renderView
                 $statusLabel.Text = 'AuditPol and PowerShell logging enabled.'
             } catch { $statusLabel.Text = "AuditPol failed: $($_.Exception.Message)" }
-        })
-        $btnExport.Add_Accepted({
+        }
+        $null = & $bindEvent $btnExport @('Accepted', 'Accepting', 'Clicked') {
             try {
                 $p = Export-PaladwinSnapshot -State $script:CurrentState
                 $statusLabel.Text = "Snapshot saved: $p"
             } catch { $statusLabel.Text = "Export failed: $($_.Exception.Message)" }
-        })
-        $btnQuit.Add_Accepted({ $app.RequestStop() })
+        }
+        $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
         & $updateNavBadges
         & $renderView
@@ -1092,9 +1104,16 @@ try {
         return
     }
 
+    $tuiRan = $false
     if (-not $ConsoleFallback -and (Resolve-PaladwinGui -ExplicitPath $DependencyPath)) {
-        Start-PaladwinTui -SessionContext $session -InitialState $initialState -MonitorState $mon
-    } else {
+        try {
+            Start-PaladwinTui -SessionContext $session -InitialState $initialState -MonitorState $mon
+            $tuiRan = $true
+        } catch {
+            $script:GuiLoadError = "Terminal.Gui runtime error: $($_.Exception.Message)"
+        }
+    }
+    if (-not $tuiRan) {
         Start-PaladwinConsoleFallback -SessionContext $session -InitialState $initialState -MonitorState $mon
     }
 } finally {
