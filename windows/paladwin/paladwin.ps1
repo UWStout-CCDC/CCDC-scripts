@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 
 <#
 .SYNOPSIS
@@ -916,13 +916,19 @@ function Start-PaladwinTui {
         $navList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$sections)
         $null = $navFrame.Add($navList)
 
+        $topRow = [Terminal.Gui.ViewBase.View]::new()
+        $topRow.X = 26; $topRow.Y = 0
+        $topRow.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $topRow.Height = 7
+
         $topLeft = [Terminal.Gui.Views.FrameView]::new()
         $topLeft.Title = 'AD & DNS'
-        $topLeft.X = 26; $topLeft.Y = 0
+        $topLeft.X = 0; $topLeft.Y = 0
         $topLeft.Width = [Terminal.Gui.ViewBase.Dim]::Percent(50)
-        $topLeft.Height = 7
+        $topLeft.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $topLeft.CanFocus = $false
         $topLeftText = [Terminal.Gui.Views.TextView]::new()
-        $topLeftText.ReadOnly = $true; $topLeftText.X = 0; $topLeftText.Y = 0
+        $topLeftText.ReadOnly = $true; $topLeftText.CanFocus = $false; $topLeftText.X = 0; $topLeftText.Y = 0
         $topLeftText.Width = [Terminal.Gui.ViewBase.Dim]::Fill(); $topLeftText.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $null = $topLeft.Add($topLeftText)
 
@@ -930,11 +936,13 @@ function Start-PaladwinTui {
         $topRight.Title = 'FW, WinRM & Audit'
         $topRight.X = [Terminal.Gui.ViewBase.Pos]::Right($topLeft); $topRight.Y = 0
         $topRight.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
-        $topRight.Height = 7
+        $topRight.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $topRight.CanFocus = $false
         $topRightText = [Terminal.Gui.Views.TextView]::new()
-        $topRightText.ReadOnly = $true; $topRightText.X = 0; $topRightText.Y = 0
+        $topRightText.ReadOnly = $true; $topRightText.CanFocus = $false; $topRightText.X = 0; $topRightText.Y = 0
         $topRightText.Width = [Terminal.Gui.ViewBase.Dim]::Fill(); $topRightText.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $null = $topRight.Add($topRightText)
+        $null = $topRow.Add($topLeft, $topRight)
 
         $listBox = [Terminal.Gui.Views.FrameView]::new()
         $listBox.Title = 'Items'
@@ -960,11 +968,60 @@ function Start-PaladwinTui {
         $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 57; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 69; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
 
+        # Apply dark high-contrast Terminal.Gui v2 theme safely (optional: never blocks TUI startup if v2 API differs).
+        try {
+            $schemeType = ('Terminal.Gui.Drawing.Scheme' -as [type]) ?? ('Terminal.Gui.Drawing.ColorScheme' -as [type]) ?? ('Terminal.Gui.Configuration.Scheme' -as [type])
+            $attrType = ('Terminal.Gui.Drawing.Attribute' -as [type])
+            $colorType = ('Terminal.Gui.Drawing.Color' -as [type]) ?? ('Terminal.Gui.Color' -as [type])
+            if ($schemeType -and $attrType -and $colorType) {
+                $mkAttr = {
+                    param([string]$Fg, [string]$Bg)
+                    $attrType::new([Enum]::Parse($colorType, $Fg), [Enum]::Parse($colorType, $Bg))
+                }
+                $mkScheme = {
+                    param($Normal, $Focus, $HotNormal, $HotFocus)
+                    try {
+                        $s = $schemeType::new($Normal, $Focus, $HotNormal, $HotFocus, $Normal)
+                        return $s
+                    } catch {
+                        $s = $schemeType::new()
+                        $s.Normal = $Normal
+                        $s.Focus = $Focus
+                        $s.HotNormal = $HotNormal
+                        $s.HotFocus = $HotFocus
+                        return $s
+                    }
+                }
+                $setViewScheme = {
+                    param($View, $Scheme)
+                    if ($View.PSObject.Methods['SetScheme']) { $View.SetScheme($Scheme) }
+                    elseif ($View.PSObject.Properties['ColorScheme']) { $View.ColorScheme = $Scheme }
+                }
+
+                $baseScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'Cyan') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightCyan')
+                $panelScheme = & $mkScheme (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'White' 'Blue') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Blue')
+                $statusScheme = & $mkScheme (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black')
+                $btnScheme = & $mkScheme (& $mkAttr 'BrightYellow' 'DarkGray') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'White' 'DarkGray') (& $mkAttr 'Black' 'BrightCyan')
+                $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'White' 'BrightRed')
+
+                & $setViewScheme $window $baseScheme
+                & $setViewScheme $navFrame $baseScheme
+                & $setViewScheme $topLeft $panelScheme
+                & $setViewScheme $topRight $panelScheme
+                & $setViewScheme $listBox $baseScheme
+                & $setViewScheme $statusLabel $statusScheme
+                foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
+                & $setViewScheme $btnQuit $quitScheme
+            }
+        } catch {
+            $statusLabel.Text = "Ready (default theme: $($_.Exception.Message))"
+        }
+
         $updateNavBadges = {
             $badges = Get-SectionAlertBadges -State $script:CurrentState
             $navLabels = @(for ($k = 0; $k -lt $sections.Count; $k++) {
                 $name = $sections[$k]
-                if ($badges.ContainsKey($name) -and $badges[$name] -gt 0) { "$name ($($badges[$name])!)" } else { $name }
+                if ($badges.ContainsKey($name) -and $badges[$name] -gt 0) { "$name ($($badges[$name]))" } else { $name }
             })
             $prevSel = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $script:SuppressNavEvent = $true
@@ -1057,9 +1114,33 @@ function Start-PaladwinTui {
         }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
+        # Keyboard-only navigation fixes:
+        # - Esc jumps straight back to Sections from anywhere (including bottom buttons).
+        # - UpArrow on any bottom button jumps directly back into the main Items list.
+        try {
+            $buttons = @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+            $null = & $bindEvent $window @('KeyDown') {
+                param($sender, $key)
+                $kName = if ($null -ne $key -and $key.PSObject.Properties['KeyCode']) { [string]$key.KeyCode } else { [string]$key }
+                if ($kName -match '^(Esc|Escape)$') {
+                    $null = $navList.SetFocus()
+                    if ($key.PSObject.Properties['Handled']) { $key.Handled = $true }
+                } elseif ($kName -match 'CursorUp|UpArrow|^Up$') {
+                    if ($buttons | Where-Object { $_.HasFocus }) {
+                        $null = $itemList.SetFocus()
+                        if ($key.PSObject.Properties['Handled']) { $key.Handled = $true }
+                    }
+                }
+            }
+            # Put initial focus on the Sections sidebar for immediate arrow-key browsing.
+            $null = $navList.SetFocus()
+        } catch {
+            # Non-fatal: keep TUI running even if a v2 key event signature differs.
+        }
+
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($navFrame, $topLeft, $topRight, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+        $null = $window.Add($navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
         $app.Run($window)
     } finally {
         $app.Dispose()
