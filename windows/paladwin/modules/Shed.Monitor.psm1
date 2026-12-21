@@ -53,7 +53,7 @@ function Add-MonitorActivity {
 # - Heavy DNS zone record enumeration is on-demand only (excluded from background polling).
 function New-MonitorState {
     param(
-        [ValidateSet('AD-DNS', 'MSSQL')][string]$Profile = 'AD-DNS',
+        [ValidateSet('AD-DNS')][string]$Profile = 'AD-DNS', # 'MSSQL' disabled while AD-DNS exclusive
         [string]$Domain = '',
         [string]$DnsServer = '127.0.0.1',
         [string]$WebTarget = '',
@@ -231,21 +231,21 @@ function Invoke-MonitorCollectorDirect {
                 return [PSCustomObject]@{ Success = $true; Rows = $rows.ToArray(); Cursors = $Cursors; Error = $null }
             }
             'Services' {
-                $targets = if ($Profile -eq 'AD-DNS') {
-                    @(
-                        @{ Name = 'DNS'; Expect = 'Running' }, @{ Name = 'NTDS'; Expect = 'Running' },
-                        @{ Name = 'Netlogon'; Expect = 'Running' }, @{ Name = 'Kdc'; Expect = 'Running' },
-                        @{ Name = 'ADWS'; Expect = 'Running' }, @{ Name = 'WinRM'; Expect = 'Running' },
-                        @{ Name = 'W32Time'; Expect = 'Running' }, @{ Name = 'LanmanServer'; Expect = 'Running' },
-                        @{ Name = 'sshd'; Expect = 'Disabled' }, @{ Name = 'TermService'; Expect = 'Disabled' }
-                    )
-                } else {
-                    @(
-                        @{ Name = 'MSSQLSERVER'; Expect = 'Running' }, @{ Name = 'LanmanServer'; Expect = 'Running' },
-                        @{ Name = 'TermService'; Expect = 'Running' }, @{ Name = 'W32Time'; Expect = 'Running' },
-                        @{ Name = 'WinRM'; Expect = 'Disabled' }, @{ Name = 'sshd'; Expect = 'Disabled' }
-                    )
-                }
+                # MSSQL targets disabled while Paladwin is AD-DNS exclusive:
+                # $targets = if ($Profile -eq 'AD-DNS') { ... } else {
+                #     @(
+                #         @{ Name = 'MSSQLSERVER'; Expect = 'Running' }, @{ Name = 'LanmanServer'; Expect = 'Running' },
+                #         @{ Name = 'TermService'; Expect = 'Running' }, @{ Name = 'W32Time'; Expect = 'Running' },
+                #         @{ Name = 'WinRM'; Expect = 'Disabled' }, @{ Name = 'sshd'; Expect = 'Disabled' }
+                #     )
+                # }
+                $targets = @(
+                    @{ Name = 'DNS'; Expect = 'Running' }, @{ Name = 'NTDS'; Expect = 'Running' },
+                    @{ Name = 'Netlogon'; Expect = 'Running' }, @{ Name = 'Kdc'; Expect = 'Running' },
+                    @{ Name = 'ADWS'; Expect = 'Running' }, @{ Name = 'WinRM'; Expect = 'Running' },
+                    @{ Name = 'W32Time'; Expect = 'Running' }, @{ Name = 'LanmanServer'; Expect = 'Running' },
+                    @{ Name = 'sshd'; Expect = 'Disabled' }, @{ Name = 'TermService'; Expect = 'Disabled' }
+                )
                 $rows = foreach ($t in $targets) {
                     $s = Get-Service -Name $t.Name -ErrorAction SilentlyContinue
                     if (-not $s) {

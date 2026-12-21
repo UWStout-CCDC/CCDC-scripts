@@ -136,6 +136,7 @@ function Get-PaladwinWorkspace {
     if (-not (Test-Path -LiteralPath $actionsFile)) {
         $null = New-Item -ItemType File -Path $actionsFile -Force -ErrorAction Stop
     }
+    $configFile = Join-Path $logsDir 'paladwin-config.json'
     [PSCustomObject]@{
         BaseDirectory       = $base
         LogsDirectory       = $logsDir
@@ -143,6 +144,51 @@ function Get-PaladwinWorkspace {
         QuarantineDirectory = $quarantineDir
         DownloadsDirectory  = $downloadsDir
         ActionsFile         = $actionsFile
+        ConfigFile          = $configFile
+    }
+}
+
+function Save-PaladwinConfig {
+    param(
+        [Parameter(Mandatory = $true)][string]$ConfigFile,
+        [Parameter(Mandatory = $true)]$SessionContext
+    )
+    $parent = Split-Path -Parent $ConfigFile
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+        $null = New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop
+    }
+    $payload = [ordered]@{
+        HostName     = [string]$SessionContext.HostProfile.HostName
+        Profile      = [string]$SessionContext.Profile
+        InternalCidr = [string]$SessionContext.InternalCidr
+        DomainName   = [string]$SessionContext.DomainName
+        WebProbeUrl  = [string]$SessionContext.WebProbeUrl
+        SavedUtc     = [DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $payload | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ConfigFile -Encoding UTF8 -ErrorAction Stop
+    return $ConfigFile
+}
+
+function Get-PaladwinConfig {
+    param([Parameter(Mandatory = $true)][string]$ConfigFile)
+    if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { return $null }
+    try {
+        $raw = Get-Content -LiteralPath $ConfigFile -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        $cfg = $raw | ConvertFrom-Json -ErrorAction Stop
+        if (-not $cfg.InternalCidr) { return $null }
+        $null = Resolve-PaladwinNetworkCidr ([string]$cfg.InternalCidr)
+        [PSCustomObject]@{
+            HostName     = [string]$cfg.HostName
+            Profile      = [string]$cfg.Profile
+            InternalCidr = [string]$cfg.InternalCidr
+            DomainName   = [string]$cfg.DomainName
+            WebProbeUrl  = [string]$cfg.WebProbeUrl
+            SavedUtc     = [string]$cfg.SavedUtc
+        }
+    } catch {
+        Write-Warning "Ignoring unreadable Paladwin config at ${ConfigFile}: $($_.Exception.Message)"
+        return $null
     }
 }
 
@@ -217,7 +263,7 @@ function Resolve-PaladwinNetworkCidr {
     }
 }
 
-# Detect the two competition roles (AD-DNS and MSSQL only).
+# Detect the AD-DNS competition role. MSSQL support is commented out while Paladwin is AD-DNS exclusive.
 function Get-PaladwinServerRole {
     param(
         [object]$OsInfo,
@@ -228,19 +274,26 @@ function Get-PaladwinServerRole {
     $dc = ($OsInfo -and $OsInfo.ProductType -eq 2) -or ('NTDS' -in @($Services | Select-Object -ExpandProperty Name))
     $engines = @($Services | Where-Object { $_.Name -eq 'MSSQLSERVER' -or $_.Name -like 'MSSQL$*' } | Select-Object -ExpandProperty Name)
     $sql = $engines.Count -gt 0 -or $HasSqlProcess
-    if ($dc -and $sql) {
-        throw 'Detected both a domain controller and a SQL engine. Paladwin requires separate AD-DNS and MSSQL hosts.'
+    if (-not $dc) {
+        if ($sql) {
+            throw 'MSSQL support is currently disabled; Paladwin is exclusive to AD-DNS domain controllers for now.'
+        }
+        throw 'Could not identify an AD-DNS domain controller.'
     }
-    if (-not ($dc -or $sql)) {
-        throw 'Could not identify an AD-DNS domain controller or MSSQL database engine.'
-    }
+    # Disabled while AD-DNS exclusive:
+    # if ($dc -and $sql) {
+    #     throw 'Detected both a domain controller and a SQL engine. Paladwin requires separate AD-DNS and MSSQL hosts.'
+    # }
+    # if (-not ($dc -or $sql)) {
+    #     throw 'Could not identify an AD-DNS domain controller or MSSQL database engine.'
+    # }
     [PSCustomObject]@{
-        Profile            = if ($dc) { 'AD-DNS' } else { 'MSSQL' }
+        Profile            = 'AD-DNS' # if ($dc) { 'AD-DNS' } else { 'MSSQL' }
         IsDomainController = $dc
-        IsSqlServer        = $sql
-        AdcsWeb            = if ($dc) { $AdcsWebInstalled } else { $false }
-        SqlEngineNames     = $engines
-        SqlTcpPorts        = @('1433')
+        IsSqlServer        = $false   # $sql
+        AdcsWeb            = $AdcsWebInstalled
+        SqlEngineNames     = @()      # $engines
+        SqlTcpPorts        = @()      # @('1433')
         SqlBrowser         = $false
     }
 }
@@ -318,13 +371,14 @@ function New-PaladwinSessionContext {
         [string]$WebProbeUrl = ''
     )
     $network = Resolve-PaladwinNetworkCidr $InternalCidr
-    if ($HostProfile.Profile -eq 'MSSQL') {
-        $invalid = @($SqlTcpPorts | Where-Object { $_ -notmatch '^\d{1,5}$' -or [int]$_ -lt 1 -or [int]$_ -gt 65535 -or [int]$_ -eq 9389 })
-        if ($invalid.Count) { throw 'Invalid SQL TCP port (1-65535, excluding 9389).' }
-    }
+    # MSSQL disabled while Paladwin is AD-DNS exclusive:
+    # if ($HostProfile.Profile -eq 'MSSQL') {
+    #     $invalid = @($SqlTcpPorts | Where-Object { $_ -notmatch '^\d{1,5}$' -or [int]$_ -lt 1 -or [int]$_ -gt 65535 -or [int]$_ -eq 9389 })
+    #     if ($invalid.Count) { throw 'Invalid SQL TCP port (1-65535, excluding 9389).' }
+    # }
     $resolvedDomain = if ($DomainName) { $DomainName.Trim().TrimEnd('.').ToLowerInvariant() } elseif ($HostProfile.Domain) { $HostProfile.Domain.ToLowerInvariant() } else { '' }
-    $HostProfile.SqlTcpPorts = @($SqlTcpPorts)
-    $HostProfile.SqlBrowser = $SqlBrowser
+    $HostProfile.SqlTcpPorts = @()
+    $HostProfile.SqlBrowser = $false
 
     [PSCustomObject]@{
         HostProfile  = $HostProfile
@@ -332,8 +386,8 @@ function New-PaladwinSessionContext {
         Network      = $network
         InternalCidr = $network.NetworkId
         DomainName   = $resolvedDomain
-        SqlTcpPorts  = @($SqlTcpPorts)
-        SqlBrowser   = $SqlBrowser
+        # SqlTcpPorts  = @($SqlTcpPorts)
+        # SqlBrowser   = $SqlBrowser
         WebProbeUrl  = $WebProbeUrl.Trim()
         CreatedUtc   = [DateTimeOffset]::UtcNow.ToString('o')
     }
@@ -344,11 +398,37 @@ function Get-PaladwinBackups {
     if (-not (Test-Path -LiteralPath $BackupsDirectory -PathType Container)) { return @() }
     $items = [Collections.Generic.List[object]]::new()
     foreach ($dir in @(Get-ChildItem -LiteralPath $BackupsDirectory -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)) {
-        $kind = if ($dir.Name -like 'dns-*') { 'DNS' } elseif ($dir.Name -like 'winrm-*') { 'WinRM' } else { 'Other' }
+        $kind = if ($dir.Name -like 'dns-*') { 'DNS' } elseif ($dir.Name -like 'winrm-*') { 'WinRM' } elseif ($dir.Name -like 'ad-*' -or $dir.Name -like 'gpo-*') { 'AD' } else { 'Other' }
         $items.Add([PSCustomObject]@{ Kind = $kind; Name = $dir.Name; Path = $dir.FullName; Modified = $dir.LastWriteTime })
     }
     foreach ($wfw in @(Get-ChildItem -LiteralPath $BackupsDirectory -Filter '*.wfw' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)) {
         $items.Add([PSCustomObject]@{ Kind = 'Firewall'; Name = $wfw.Name; Path = $wfw.FullName; Modified = $wfw.LastWriteTime })
+    }
+    return $items.ToArray()
+}
+
+function Get-PaladwinRecentActions {
+    param(
+        [Parameter(Mandatory = $true)][string]$ActionsFile,
+        [int]$Limit = 30
+    )
+    if (-not (Test-Path -LiteralPath $ActionsFile -PathType Leaf)) { return @() }
+    $lines = @(Get-Content -LiteralPath $ActionsFile -Tail ([Math]::Max(1, $Limit)) -ErrorAction SilentlyContinue)
+    $items = [Collections.Generic.List[object]]::new()
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $raw = $lines[$i]
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        try {
+            $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+            $items.Add([PSCustomObject]@{
+                TimeUtc = [string]$obj.TimestampUtc
+                Kind    = [string]$obj.Kind
+                Status  = [string]$obj.Status
+                Raw     = $raw
+            })
+        } catch {
+            $items.Add([PSCustomObject]@{ TimeUtc = ''; Kind = 'Unparsed'; Status = 'WARN'; Raw = $raw })
+        }
     }
     return $items.ToArray()
 }
@@ -369,5 +449,8 @@ Export-ModuleMember -Function @(
     'Get-PaladwinServerRole',
     'Get-PaladwinHostProfile',
     'New-PaladwinSessionContext',
-    'Get-PaladwinBackups'
+    'Get-PaladwinBackups',
+    'Get-PaladwinRecentActions',
+    'Save-PaladwinConfig',
+    'Get-PaladwinConfig'
 )

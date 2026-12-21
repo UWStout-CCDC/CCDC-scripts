@@ -27,45 +27,42 @@ function Get-ServerFirewallRules {
         [Parameter(Mandatory = $true)]$Configuration,
         [Parameter(Mandatory = $true)]$Network
     )
-    if ($Configuration.Profile -notin @('AD-DNS', 'MSSQL')) { throw 'Unsupported server profile.' }
+    # MSSQL disabled while Paladwin is AD-DNS exclusive.
+    if ($Configuration.Profile -ne 'AD-DNS') { throw 'Unsupported server profile (AD-DNS only for now).' }
     $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
     $rules = @(
         @{ Name = 'CCDC-SMB-TCP-In'; Protocol = 'TCP'; LocalPort = '445' }
         @{ Name = 'CCDC-ICMP-In'; Protocol = 'ICMPv4'; IcmpType = '8' }
-        if ($Configuration.Profile -eq 'AD-DNS') {
-            @(
-                @{ Name = 'CCDC-NTP-In'; Protocol = 'UDP'; LocalPort = '123' },
-                @{ Name = 'CCDC-DNS-UDP-In'; Protocol = 'UDP'; LocalPort = '53' },
-                @{ Name = 'CCDC-DNS-TCP-In'; Protocol = 'TCP'; LocalPort = '53' },
-                @{ Name = 'CCDC-WinRM-HTTP-In'; Protocol = 'TCP'; LocalPort = '5985' },
-                @{ Name = 'CCDC-WinRM-HTTPS-In'; Protocol = 'TCP'; LocalPort = '5986' },
-                @{ Name = 'CCDC-AD-Kerberos-TCP'; Protocol = 'TCP'; LocalPort = '88,464' },
-                @{ Name = 'CCDC-AD-Kerberos-UDP'; Protocol = 'UDP'; LocalPort = '88,464' },
-                @{ Name = 'CCDC-AD-LDAP-TCP'; Protocol = 'TCP'; LocalPort = '389,636,3268,3269' },
-                @{ Name = 'CCDC-AD-LDAP-UDP'; Protocol = 'UDP'; LocalPort = '389' },
-                @{ Name = 'CCDC-AD-RPC-EPMAP'; Protocol = 'TCP'; LocalPort = '135' },
-                @{ Name = 'CCDC-AD-RPC-Dynamic'; Protocol = 'TCP'; LocalPort = 'RPC'; Program = "$sysRoot\System32\lsass.exe" },
-                @{ Name = 'CCDC-ADCS-RPC-In'; Protocol = 'TCP'; LocalPort = 'RPC'; Service = 'CertSvc' }
-            )
-            if ($Configuration.AdcsWeb) {
-                @{ Name = 'CCDC-ADCS-Web-In'; Protocol = 'TCP'; LocalPort = '80,443' }
-            }
-        } else {
-            @(
-                @{ Name = 'CCDC-MSSQL-TCP-In'; Protocol = 'TCP'; LocalPort = ($Configuration.SqlTcpPorts -join ',') },
-                @{ Name = 'CCDC-RDP-TCP-In'; Protocol = 'TCP'; LocalPort = '3389' },
-                @{ Name = 'CCDC-RDP-UDP-In'; Protocol = 'UDP'; LocalPort = '3389' }
-            )
-            if ($Configuration.SqlBrowser) {
-                @{ Name = 'CCDC-MSSQL-UDP-In'; Protocol = 'UDP'; LocalPort = '1434' }
-            }
+        @(
+            @{ Name = 'CCDC-NTP-In'; Protocol = 'UDP'; LocalPort = '123' },
+            @{ Name = 'CCDC-DNS-UDP-In'; Protocol = 'UDP'; LocalPort = '53' },
+            @{ Name = 'CCDC-DNS-TCP-In'; Protocol = 'TCP'; LocalPort = '53' },
+            @{ Name = 'CCDC-WinRM-HTTP-In'; Protocol = 'TCP'; LocalPort = '5985' },
+            @{ Name = 'CCDC-WinRM-HTTPS-In'; Protocol = 'TCP'; LocalPort = '5986' },
+            @{ Name = 'CCDC-AD-Kerberos-TCP'; Protocol = 'TCP'; LocalPort = '88,464' },
+            @{ Name = 'CCDC-AD-Kerberos-UDP'; Protocol = 'UDP'; LocalPort = '88,464' },
+            @{ Name = 'CCDC-AD-LDAP-TCP'; Protocol = 'TCP'; LocalPort = '389,636,3268,3269' },
+            @{ Name = 'CCDC-AD-LDAP-UDP'; Protocol = 'UDP'; LocalPort = '389' },
+            @{ Name = 'CCDC-AD-RPC-EPMAP'; Protocol = 'TCP'; LocalPort = '135' },
+            @{ Name = 'CCDC-AD-RPC-Dynamic'; Protocol = 'TCP'; LocalPort = 'RPC'; Program = "$sysRoot\System32\lsass.exe" },
+            @{ Name = 'CCDC-ADCS-RPC-In'; Protocol = 'TCP'; LocalPort = 'RPC'; Service = 'CertSvc' }
+        )
+        if ($Configuration.AdcsWeb) {
+            @{ Name = 'CCDC-ADCS-Web-In'; Protocol = 'TCP'; LocalPort = '80,443' }
         }
+        # Disabled MSSQL branch:
+        # @(
+        #     @{ Name = 'CCDC-MSSQL-TCP-In'; Protocol = 'TCP'; LocalPort = ($Configuration.SqlTcpPorts -join ',') },
+        #     @{ Name = 'CCDC-RDP-TCP-In'; Protocol = 'TCP'; LocalPort = '3389' },
+        #     @{ Name = 'CCDC-RDP-UDP-In'; Protocol = 'UDP'; LocalPort = '3389' }
+        # )
+        # if ($Configuration.SqlBrowser) {
+        #     @{ Name = 'CCDC-MSSQL-UDP-In'; Protocol = 'UDP'; LocalPort = '1434' }
+        # }
     )
-    $externalNames = if ($Configuration.Profile -eq 'AD-DNS') {
-        @('CCDC-ICMP-In', 'CCDC-DNS-TCP-In', 'CCDC-DNS-UDP-In', 'CCDC-WinRM-HTTP-In', 'CCDC-WinRM-HTTPS-In')
-    } else {
-        @('CCDC-ICMP-In', 'CCDC-MSSQL-TCP-In', 'CCDC-SMB-TCP-In', 'CCDC-RDP-TCP-In', 'CCDC-RDP-UDP-In')
-    }
+    $externalNames = @('CCDC-ICMP-In', 'CCDC-DNS-TCP-In', 'CCDC-DNS-UDP-In', 'CCDC-WinRM-HTTP-In', 'CCDC-WinRM-HTTPS-In')
+    # Disabled MSSQL external allow list:
+    # @('CCDC-ICMP-In', 'CCDC-MSSQL-TCP-In', 'CCDC-SMB-TCP-In', 'CCDC-RDP-TCP-In', 'CCDC-RDP-UDP-In')
     foreach ($rule in $rules) {
         $rule.Action = 'Allow'
         if ($rule.Name -in $externalNames) { $rule.RemoteAddress = 'Any'; $rule.Scope = 'Scored' }
@@ -482,28 +479,24 @@ function Get-ServiceState {
 
 function Get-EssentialServicePolicy {
     param($Configuration, [bool]$DomainJoined, [string[]]$SqlEngineNames = @('MSSQLSERVER'))
-    if ($Configuration.Profile -notin @('AD-DNS', 'MSSQL')) { throw 'Unsupported server profile.' }
-    $adDns = $Configuration.Profile -eq 'AD-DNS'
+    # MSSQL disabled while Paladwin is AD-DNS exclusive.
+    if ($Configuration.Profile -ne 'AD-DNS') { throw 'Unsupported server profile (AD-DNS only for now).' }
     $policy = @(
         @{ Name = 'Dhcp'; Expected = 'Running' },
         @{ Name = 'W32Time'; Expected = 'Running' },
         @{ Name = 'LanmanServer'; Expected = 'Running' },
-        @{ Name = 'Netlogon'; Expected = $(if ($adDns -or $DomainJoined) { 'Running' } else { 'Not required' }) },
-        @{ Name = 'WinRM'; Expected = $(if ($adDns) { 'Running' } else { 'Disabled' }) },
-        @{ Name = 'TermService'; Expected = $(if ($adDns) { 'Disabled' } else { 'Running' }) }
+        @{ Name = 'Netlogon'; Expected = 'Running' },
+        @{ Name = 'WinRM'; Expected = 'Running' },
+        @{ Name = 'TermService'; Expected = 'Disabled' },
+        @{ Name = 'NTDS'; Expected = 'Running' }, @{ Name = 'Kdc'; Expected = 'Running' },
+        @{ Name = 'ADWS'; Expected = 'Running' }, @{ Name = 'DNS'; Expected = 'Running' },
+        @{ Name = 'CertSvc'; Expected = 'Running' }, @{ Name = 'DHCPServer'; Expected = 'Not required' }
     )
-    if ($adDns) {
-        $policy += @(
-            @{ Name = 'NTDS'; Expected = 'Running' }, @{ Name = 'Kdc'; Expected = 'Running' },
-            @{ Name = 'ADWS'; Expected = 'Running' }, @{ Name = 'DNS'; Expected = 'Running' },
-            @{ Name = 'CertSvc'; Expected = 'Running' }, @{ Name = 'DHCPServer'; Expected = 'Not required' }
-        )
-        if ($Configuration.AdcsWeb) { $policy += @{ Name = 'WAS'; Expected = 'Running' }, @{ Name = 'W3SVC'; Expected = 'Running' } }
-    } else {
-        if (-not $SqlEngineNames.Count) { $SqlEngineNames = @('MSSQLSERVER') }
-        foreach ($name in @($SqlEngineNames | Select-Object -Unique)) { $policy += @{ Name = $name; Expected = 'Running' } }
-        $policy += @{ Name = 'SQLBrowser'; Expected = $(if ($Configuration.SqlBrowser) { 'Running' } else { 'Not required' }) }
-    }
+    if ($Configuration.AdcsWeb) { $policy += @{ Name = 'WAS'; Expected = 'Running' }, @{ Name = 'W3SVC'; Expected = 'Running' } }
+    # Disabled MSSQL branch:
+    # if (-not $SqlEngineNames.Count) { $SqlEngineNames = @('MSSQLSERVER') }
+    # foreach ($name in @($SqlEngineNames | Select-Object -Unique)) { $policy += @{ Name = $name; Expected = 'Running' } }
+    # $policy += @{ Name = 'SQLBrowser'; Expected = $(if ($Configuration.SqlBrowser) { 'Running' } else { 'Not required' }) }
     $policy | ForEach-Object { [PSCustomObject]$_ }
 }
 
@@ -591,26 +584,27 @@ function Disable-RemoteAccessServices {
 function Set-RdpPolicy {
     param([Parameter(Mandatory = $true)][bool]$DomainController, [string]$ActionsFile)
     if (-not (Test-PaladwinElevated)) { throw 'RDP configuration requires Administrator.' }
-    if ($DomainController) {
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 1 -ErrorAction Stop
-        Stop-Service -Name TermService -Force -ErrorAction Stop
-        Set-Service -Name TermService -StartupType Disabled -ErrorAction Stop
-        Get-NetFirewallRule -DisplayName '*Remote Desktop*' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
-        if ($ActionsFile) { Add-PaladwinAction -ActionsFile $ActionsFile -Kind 'SetRdpPolicy' -Status 'Completed' -Data @{ RdpEnabled = $false } | Out-Null }
-        return [PSCustomObject]@{ RdpEnabled = $false; Details = 'RDP disabled on AD-DNS.' }
-    } else {
-        $tsPath = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
-        $rdpTcp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
-        Set-ItemProperty -Path $tsPath -Name 'fDenyTSConnections' -Value 0 -ErrorAction Stop
-        Set-ItemProperty -Path $rdpTcp -Name 'UserAuthentication' -Value 1 -ErrorAction Stop
-        Set-ItemProperty -Path $rdpTcp -Name 'SecurityLayer' -Value 2 -ErrorAction Stop
-        Set-ItemProperty -Path $rdpTcp -Name 'MinEncryptionLevel' -Value 3 -ErrorAction Stop
-        Set-ItemProperty -Path $rdpTcp -Name 'MaxIdleTime' -Value 900000 -ErrorAction Stop
-        Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
-        Start-Service -Name TermService -ErrorAction Stop
-        if ($ActionsFile) { Add-PaladwinAction -ActionsFile $ActionsFile -Kind 'SetRdpPolicy' -Status 'Completed' -Data @{ RdpEnabled = $true; NLA = $true; TLS = $true } | Out-Null }
-        return [PSCustomObject]@{ RdpEnabled = $true; Details = 'RDP enabled and hardened with NLA/TLS on MSSQL.' }
+    if (-not $DomainController) {
+        throw 'MSSQL RDP policy branch is currently disabled while Paladwin is AD-DNS exclusive.'
     }
+    Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 1 -ErrorAction Stop
+    Stop-Service -Name TermService -Force -ErrorAction Stop
+    Set-Service -Name TermService -StartupType Disabled -ErrorAction Stop
+    Get-NetFirewallRule -DisplayName '*Remote Desktop*' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
+    if ($ActionsFile) { Add-PaladwinAction -ActionsFile $ActionsFile -Kind 'SetRdpPolicy' -Status 'Completed' -Data @{ RdpEnabled = $false } | Out-Null }
+    return [PSCustomObject]@{ RdpEnabled = $false; Details = 'RDP disabled on AD-DNS.' }
+    # Disabled MSSQL branch:
+    # $tsPath = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+    # $rdpTcp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+    # Set-ItemProperty -Path $tsPath -Name 'fDenyTSConnections' -Value 0 -ErrorAction Stop
+    # Set-ItemProperty -Path $rdpTcp -Name 'UserAuthentication' -Value 1 -ErrorAction Stop
+    # Set-ItemProperty -Path $rdpTcp -Name 'SecurityLayer' -Value 2 -ErrorAction Stop
+    # Set-ItemProperty -Path $rdpTcp -Name 'MinEncryptionLevel' -Value 3 -ErrorAction Stop
+    # Set-ItemProperty -Path $rdpTcp -Name 'MaxIdleTime' -Value 900000 -ErrorAction Stop
+    # Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
+    # Start-Service -Name TermService -ErrorAction Stop
+    # if ($ActionsFile) { Add-PaladwinAction -ActionsFile $ActionsFile -Kind 'SetRdpPolicy' -Status 'Completed' -Data @{ RdpEnabled = $true; NLA = $true; TLS = $true } | Out-Null }
+    # return [PSCustomObject]@{ RdpEnabled = $true; Details = 'RDP enabled and hardened with NLA/TLS on MSSQL.' }
 }
 
 function Get-WinRmConfiguration {
@@ -733,7 +727,7 @@ function Set-WinRmConfiguration {
 
 function Get-ServiceHardeningInventory {
     $groups = @(
-        @{ Group = 'Essential'; Names = @('DNS', 'NTDS', 'ADWS', 'Netlogon', 'Kdc', 'W32Time', 'WinRM', 'CertSvc', 'SamSs', 'LanmanServer', 'BFE', 'MpsSvc', 'EventLog', 'TermService', 'MSSQLSERVER', 'SQLBrowser') },
+        @{ Group = 'Essential'; Names = @('DNS', 'NTDS', 'ADWS', 'Netlogon', 'Kdc', 'W32Time', 'WinRM', 'CertSvc', 'SamSs', 'LanmanServer', 'BFE', 'MpsSvc', 'EventLog', 'TermService') }, # 'MSSQLSERVER', 'SQLBrowser' disabled while AD-DNS exclusive
         @{ Group = 'RemoteAccess'; Names = @('sshd', 'ssh-agent', 'TlntSvr', 'AnyDesk', 'TeamViewer', 'uvnc_service', 'tightvnc', 'tvnserver', 'rustdesk') },
         @{ Group = 'BaseSurface'; Names = @('Spooler', 'RemoteRegistry', 'DiagTrack', 'PeerDistSvc', 'SharedAccess', 'lltdsvc', 'SSDPSRV', 'upnphost', 'WbioSrvc', 'SNMPTRAP') }
     )
