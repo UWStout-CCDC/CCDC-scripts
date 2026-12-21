@@ -308,17 +308,44 @@ function Test-PowerShell7Executable {
         if ([IO.Path]::GetFullPath($Path).StartsWith($rejected.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
     }
     $parent = Split-Path -Path $Path -Parent
-    if (-not (Test-TrustedPath $parent -Recurse) -or -not (Test-MicrosoftSignedBinary $Path)) {
-        Write-Log "Skipping untrusted or non-Microsoft pwsh candidate: $Path" 'WARN'
+    if (-not (Test-TrustedPath $parent -Recurse)) {
+        Write-Log "Skipping untrusted pwsh directory: $parent" 'WARN'
         return $false
     }
+    if (-not (Test-MicrosoftSignedBinary $Path)) {
+        $sigStatus = try { (Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status } catch { $_.Exception.Message }
+        Write-Log "Skipping non-Microsoft or invalid-signature pwsh candidate: $Path (signature: $sigStatus)" 'WARN'
+        return $false
+    }
+    $prevUpdateCheck = $env:POWERSHELL_UPDATECHECK
     try {
-        $verText = (& $Path -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -ne 0 -or -not $verText) { return $false }
-        $clean = ($verText.Trim() -split '-')[0]
+        $env:POWERSHELL_UPDATECHECK = 'Off'
+        $rawOut = @(& $Path -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>&1)
+        $code = $LASTEXITCODE
+        $outText = (@($rawOut | ForEach-Object { [string]$_ }) -join ' | ').Trim()
+        if ($code -ne 0) {
+            Write-Log "pwsh version check failed for $Path (exit code $code): $outText" 'WARN'
+            return $false
+        }
+        $verLine = @($rawOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -match '^\d+\.\d+\.\d+' }) | Select-Object -First 1
+        if (-not $verLine) {
+            Write-Log "pwsh version check returned no version string for ${Path}: $outText" 'WARN'
+            return $false
+        }
+        $clean = ($verLine -split '-')[0]
         $parsed = [version]$clean
-        return ($parsed -ge [version]'7.6.0')
-    } catch { return $false }
+        if ($parsed -lt [version]'7.6.0') {
+            Write-Log "Skipping older pwsh version $parsed at $Path (need >= 7.6.0)." 'WARN'
+            return $false
+        }
+        return $true
+    } catch {
+        Write-Log "pwsh version check threw for ${Path}: $($_.Exception.Message)" 'WARN'
+        return $false
+    } finally {
+        if ($null -eq $prevUpdateCheck) { Remove-Item Env:POWERSHELL_UPDATECHECK -ErrorAction SilentlyContinue }
+        else { $env:POWERSHELL_UPDATECHECK = $prevUpdateCheck }
+    }
 }
 
 function Get-PowerShell7Path {
@@ -340,10 +367,12 @@ function Install-PortablePowerShell7 {
     if (-not (Invoke-FileDownload -Url $script:PwshZipUrl -OutFile $zipPath -ExpectedSha256 $script:PwshZipSha256 -Description "PowerShell $($script:PwshVersion) portable ZIP")) {
         throw 'Could not download PowerShell 7 portable ZIP fallback.'
     }
+    try { Unblock-File -LiteralPath $zipPath -ErrorAction SilentlyContinue } catch {}
     $staging = Join-Path $InstallDir ("pwsh-stage-" + [guid]::NewGuid().ToString('N'))
     try {
         Initialize-Directory $staging
         Expand-Archive -LiteralPath $zipPath -DestinationPath $staging -Force
+        try { Get-ChildItem -LiteralPath $staging -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue } catch {}
         $stagedExe = Join-Path $staging 'pwsh.exe'
         if (-not (Test-TrustedPath $staging -Recurse) -or -not (Test-MicrosoftSignedBinary $stagedExe)) {
             throw 'Portable PowerShell archive failed signature or trust verification.'
@@ -360,7 +389,7 @@ function Install-PortablePowerShell7 {
         Initialize-Directory $dest
         $exe = Join-Path $dest 'pwsh.exe'
         if (-not (Test-PowerShell7Executable $exe)) {
-            throw 'Portable PowerShell verification failed after extraction.'
+            throw 'Portable PowerShell verification failed after extraction. Check the warning above and the transcript log.'
         }
         $script:PortablePwshDirectory = $dest
         return $exe
@@ -385,6 +414,7 @@ function Initialize-PowerShell7 {
     # Primary: x64 MSI installer
     $msiPath = Join-Path $DownloadsDir "PowerShell-$($script:PwshVersion)-win-x64.msi"
     if (Invoke-FileDownload -Url $script:PwshMsiUrl -OutFile $msiPath -ExpectedSha256 $script:PwshMsiSha256 -Description "PowerShell $($script:PwshVersion) MSI") {
+        try { Unblock-File -LiteralPath $msiPath -ErrorAction SilentlyContinue } catch {}
         if (Test-TrustedPath $msiPath) {
             try {
                 Write-Log "Installing PowerShell $($script:PwshVersion) via MSI..."
