@@ -125,7 +125,20 @@ function Get-DnsRecoverySnapshot {
             try { $items.Add([PSCustomObject]@{ ZoneName = $z.ZoneName; Records = @(Get-DnsServerResourceRecord -ComputerName localhost -ZoneName $z.ZoneName -ErrorAction Stop) }) }
             catch { $errors.Add("Record inventory failed for $($z.ZoneName): $_") }
         }
-        $settings = Get-DnsServerSetting -ComputerName localhost -All -ErrorAction Stop
+        $listenIps = @()
+        try {
+            $dnsParams = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters' -Name 'ListenAddresses' -ErrorAction SilentlyContinue
+            if ($dnsParams -and $dnsParams.ListenAddresses) { $listenIps = @($dnsParams.ListenAddresses | ForEach-Object { [string]$_ }) }
+        } catch {}
+        $isRodc = $false
+        try {
+            Import-Module ActiveDirectory -ErrorAction Stop
+            $isRodc = [bool](Get-ADDomainController -Identity $env:COMPUTERNAME -Server localhost -ErrorAction Stop).IsReadOnly
+        } catch {}
+        $settings = [PSCustomObject]@{
+            ListeningIPAddress = $listenIps
+            IsReadOnlyDC       = $isRodc
+        }
         $forwarders = Get-DnsServerForwarder -ComputerName localhost -ErrorAction Stop
     } catch { $errors.Add("DNS server inventory failed: $_") }
     $addresses = @(); $resolvers = @()

@@ -649,7 +649,7 @@ function Backup-WinRmConfiguration {
     $id = "winrm-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0,8))"
     $dir = Initialize-PaladwinDirectory (Join-Path $root $id) -Private
     $config = Get-WinRmConfiguration
-    $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dir 'winrm-config.json') -Encoding UTF8 -ErrorAction Stop
+    $config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $dir 'winrm-config.json') -Encoding UTF8 -ErrorAction Stop
     $config | Export-Clixml -LiteralPath (Join-Path $dir 'winrm-config.xml') -Depth 10 -ErrorAction Stop
     $null = Save-FirewallPolicyBackup (Join-Path $dir 'firewall-snapshot.wfw')
     $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Sort-Object Name | ForEach-Object {
@@ -657,7 +657,7 @@ function Backup-WinRmConfiguration {
     })
     $manifestPath = Join-Path $dir 'manifest.json'
     [ordered]@{ Kind = 'PaladwinWinRmBackup'; CapturedUtc = [DateTimeOffset]::UtcNow.ToString('o'); Configuration = $config; Files = $files } |
-        ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding UTF8 -ErrorAction Stop
+        ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding UTF8 -ErrorAction Stop
     $hash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256 -ErrorAction Stop).Hash
     [IO.File]::WriteAllText((Join-Path $dir 'manifest.sha256'), "$hash`r`n", [Text.UTF8Encoding]::new($false))
     [PSCustomObject]@{ Directory = $dir; ManifestPath = $manifestPath; ManifestSha256 = $hash; FileCount = $files.Count }

@@ -159,7 +159,7 @@ function Add-PaladwinAction {
         Status       = $Status
         Data         = $Data
     }
-    $json = $entry | ConvertTo-Json -Depth 10 -Compress
+    $json = $entry | ConvertTo-Json -Depth 20 -Compress
     Add-Content -LiteralPath $ActionsFile -Value $json -Encoding UTF8 -ErrorAction Stop
     return $entry
 }

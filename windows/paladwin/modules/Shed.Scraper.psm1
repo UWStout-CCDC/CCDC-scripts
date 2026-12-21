@@ -101,7 +101,15 @@ function Invoke-ScraperCollection {
         try {
             foreach ($item in @(Get-CimInstance -ClassName $class -ErrorAction Stop)) {
                 if ($class -eq 'Win32_Service') {
-                    $null = & $addFinding 'ServiceConfiguration' $item.Name $item.PathName ($item | Select-Object Name, DisplayName, PathName, StartName, StartMode, State | ConvertTo-Json -Compress) 'REVIEW'
+                    $svcSummary = [ordered]@{
+                        Name      = [string]$item.Name
+                        Display   = [string]$item.DisplayName
+                        PathName  = [string]$item.PathName
+                        StartName = [string]$item.StartName
+                        StartMode = [string]$item.StartMode
+                        State     = [string]$item.State
+                    }
+                    $null = & $addFinding 'ServiceConfiguration' $item.Name $item.PathName ($svcSummary | ConvertTo-Json -Depth 2 -Compress) 'REVIEW'
                 }
                 $refs = if ($class -eq 'Win32_Process') { @($item.ExecutablePath, $item.CommandLine) } else { @($item.PathName) }
                 foreach ($r in $refs) { if ($r) { $references.Add([Environment]::ExpandEnvironmentVariables($r)) } }
@@ -157,7 +165,17 @@ function Invoke-ScraperCollection {
     foreach ($class in @('CommandLineEventConsumer', 'ActiveScriptEventConsumer', '__EventFilter', '__FilterToConsumerBinding')) {
         try {
             foreach ($item in @(Get-CimInstance -Namespace root\subscription -ClassName $class -ErrorAction Stop)) {
-                $detail = $item | Select-Object Name, ExecutablePath, CommandLineTemplate, ScriptingEngine, ScriptText, Query, Filter, Consumer | ConvertTo-Json -Compress -Depth 4
+                $wmiSummary = [ordered]@{
+                    Name                = [string]$item.Name
+                    ExecutablePath      = [string]$item.ExecutablePath
+                    CommandLineTemplate = [string]$item.CommandLineTemplate
+                    ScriptingEngine     = [string]$item.ScriptingEngine
+                    ScriptText          = [string]$item.ScriptText
+                    Query               = [string]$item.Query
+                    Filter              = [string]$item.Filter
+                    Consumer            = [string]$item.Consumer
+                }
+                $detail = $wmiSummary | ConvertTo-Json -Compress -Depth 2
                 $null = & $addFinding 'WMI' ([string]$item.Name) "root\subscription:$class" $detail 'REVIEW'
             }
         } catch { $depsComplete = $false }
