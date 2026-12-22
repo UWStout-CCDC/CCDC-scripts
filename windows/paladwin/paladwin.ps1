@@ -13,9 +13,9 @@ Sections (in order):
   1. Home              - 2x2 summary dashboard + Live Activity box
   2. AD                - AD DS, AD CS, krbtgt status, and AD backups
   3. DNS               - Zones/records, AD locator probes, DNS logging, and DNS backups
-  4. Accounts & Groups - AD users, privileged groups, and cleanup preview
-  5. Hardening         - Service hardening, Defender status/exclusions, and security policy
-  6. WinRM             - WinRM config, listeners, status, firewall rules, and backups
+  4. WinRM             - WinRM config, listeners, status, firewall rules, and backups
+  5. Accounts & Groups - AD users, privileged groups, and cleanup preview
+  6. Hardening         - Service hardening, Defender status/exclusions, and security policy
   7. Scrape & Tools    - Run scraping tests, persistence findings, tools, fallback scripts
   8. Firewall          - Profiles, scope/block conflicts, rule table, and .wfw backups
   9. Net & Queries     - Network config, ports/connections, AD/DNS query & event monitoring
@@ -498,8 +498,8 @@ function Get-SectionAlertBadges {
     }
 }
 
-$script:SectionNames = @('Home', 'AD', 'DNS', 'Accounts & Groups', 'Hardening', 'WinRM', 'Scrape & Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
-$script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:Accts', '5:Hard', '6:WinRM', '7:Scrp', '8:FW', '9:Net', '0:Logs', '-:Bkup')
+$script:SectionNames = @('Home', 'AD', 'DNS', 'WinRM', 'Accounts & Groups', 'Hardening', 'Scrape & Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
+$script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:WinRM', '5:Accts', '6:Hard', '7:Scrp', '8:FW', '9:Net', '0:Logs', '-:Bkup')
 
 function Get-SectionLines {
     param([object]$State, [string]$Section)
@@ -851,10 +851,10 @@ function Start-PaladwinConsoleFallback {
                 ) $colW 4
 
                 $wrm = $state.WinRm
-                $boxWinRm = New-BoxLines '4:Accts | 5:Hard | 6:WinRM' @(
+                $boxWinRm = New-BoxLines '4:WinRM | 5:Accts | 6:Hard' @(
+                    "WinRM : $($wrm.ServiceStatus) ($($wrm.ServiceStartType)) | CBT=$($wrm.CbtHardeningLevel)"
                     "Accts : $(if ($state.Accounts -and -not $state.Accounts.Error) { "$($state.Accounts.Users.Count)u/$($state.Accounts.Groups.Count)g ($($state.Accounts.CleanupPlan.Count) flag)" } else { 'n/a' })"
                     "Defend: $(if ($state.Hardening -and $state.Hardening.Defender) { "RT=$($state.Hardening.Defender.RealTimeEnabled) Excl=$($state.Hardening.Exclusions.Count)" } else { 'n/a' })"
-                    "WinRM : $($wrm.ServiceStatus) ($($wrm.ServiceStartType)) | CBT=$($wrm.CbtHardeningLevel)"
                     "Tools : $(@($state.Tools | Where-Object Installed).Count)/$($state.Tools.Count) inst | Scrape: $($state.Scraper.Count) | Scripts: $(@($state.Fallbacks | Where-Object Exists).Count)/4"
                 ) $colW 4
 
@@ -1112,13 +1112,20 @@ function Start-PaladwinTui {
         $statusLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $statusLabel.Text = ''
 
+        $shadowType = ('Terminal.Gui.ViewBase.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Views.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Drawing.ShadowStyle' -as [type])
+        try {
+            $btnType = [Terminal.Gui.Views.Button]
+            $defShadow = $btnType.GetProperty('DefaultShadow', [Reflection.BindingFlags]'Public,Static')
+            if ($defShadow -and $defShadow.CanWrite -and $shadowType) {
+                $defShadow.SetValue($null, [Enum]::Parse($shadowType, 'None'))
+            }
+        } catch {}
         $btnRefresh = [Terminal.Gui.Views.Button]::new(); $btnRefresh.Text = 'Refresh'; $btnRefresh.X = 0; $btnRefresh.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnDnsBackup = [Terminal.Gui.Views.Button]::new(); $btnDnsBackup.Text = 'DNS Bkup'; $btnDnsBackup.X = 14; $btnDnsBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnWinRmBackup = [Terminal.Gui.Views.Button]::new(); $btnWinRmBackup.Text = 'WinRM Bkup'; $btnWinRmBackup.X = 29; $btnWinRmBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnAudit = [Terminal.Gui.Views.Button]::new(); $btnAudit.Text = 'AuditPol'; $btnAudit.X = 46; $btnAudit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 61; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 74; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $shadowType = ('Terminal.Gui.ViewBase.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Views.ShadowStyle' -as [type])
         foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)) {
             if ($shadowType -and $b.PSObject.Properties['ShadowStyle']) {
                 try { $b.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
@@ -1156,25 +1163,39 @@ function Start-PaladwinTui {
             if ($schemeType -and $attrType -and $colorType) {
                 $mkAttr = {
                     param([string]$Fg, [string]$Bg)
-                    $attrType::new((& $resolveColor $Fg), (& $resolveColor $Bg))
+                    $fgVal = & $resolveColor $Fg
+                    $bgVal = & $resolveColor $Bg
+                    try {
+                        # Terminal.Gui v2 Attribute(in Color, in Color) requires [ref] in PowerShell.
+                        $attrType::new([ref]$fgVal, [ref]$bgVal)
+                    } catch {
+                        $attrType::new($fgVal, $bgVal)
+                    }
                 }
                 $mkScheme = {
                     param($Normal, $Focus, $HotNormal, $HotFocus)
                     try {
-                        return $schemeType::new($Normal, $Focus, $HotNormal, $HotFocus, $Normal)
+                        return $schemeType::new([ref]$Normal, [ref]$Focus, [ref]$HotNormal, [ref]$HotFocus, [ref]$Normal)
                     } catch {
-                        $s = $schemeType::new()
-                        $s.Normal = $Normal
-                        $s.Focus = $Focus
-                        $s.HotNormal = $HotNormal
-                        $s.HotFocus = $HotFocus
-                        return $s
+                        try {
+                            return $schemeType::new($Normal, $Focus, $HotNormal, $HotFocus, $Normal)
+                        } catch {
+                            $s = $schemeType::new()
+                            $s.Normal = $Normal
+                            $s.Focus = $Focus
+                            $s.HotNormal = $HotNormal
+                            $s.HotFocus = $HotFocus
+                            return $s
+                        }
                     }
                 }
                 $setViewScheme = {
                     param($View, $Scheme)
-                    if ($View.PSObject.Methods['SetScheme']) { $View.SetScheme($Scheme) }
-                    elseif ($View.PSObject.Properties['ColorScheme']) { $View.ColorScheme = $Scheme }
+                    if ($View.PSObject.Methods['SetScheme']) {
+                        try { $View.SetScheme($Scheme) } catch { $View.SetScheme([ref]$Scheme) }
+                    } elseif ($View.PSObject.Properties['ColorScheme']) {
+                        $View.ColorScheme = $Scheme
+                    }
                 }
 
                 $baseScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'Cyan') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightCyan')
