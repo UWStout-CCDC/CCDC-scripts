@@ -65,7 +65,7 @@ function New-MonitorState {
         @{ Name = 'Connections';   IntervalSeconds = 15; StaleSeconds = 60;  TimeoutSeconds = 12 },
         @{ Name = 'Events';        IntervalSeconds = 15; StaleSeconds = 60;  TimeoutSeconds = 15 },
         @{ Name = 'Tasks';         IntervalSeconds = 30; StaleSeconds = 120; TimeoutSeconds = 15 },
-        @{ Name = 'Dns';           IntervalSeconds = 30; StaleSeconds = 120; TimeoutSeconds = 15 },
+        @{ Name = 'Dns';           IntervalSeconds = 15; StaleSeconds = 45;  TimeoutSeconds = 10 },
         @{ Name = 'Connectivity';  IntervalSeconds = 45; StaleSeconds = 150; TimeoutSeconds = 15 },
         @{ Name = 'FirewallDrift'; IntervalSeconds = 60; StaleSeconds = 180; TimeoutSeconds = 15 }
     )

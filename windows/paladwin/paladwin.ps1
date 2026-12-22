@@ -370,6 +370,86 @@ function Update-PaladwinStateMonitorOnly {
     if ($State.WinRm -and $svcLive.ContainsKey('WinRM')) {
         $State.WinRm.ServiceStatus = $svcLive['WinRM'].Status
         $State.WinRm.ServiceStartType = $svcLive['WinRM'].StartType
+        if ($svcLive['WinRM'].Status -ne 'Running') {
+            $State.WinRm.Error = "DOWN: WinRM service is $($svcLive['WinRM'].Status)"
+        } elseif ($State.WinRm.Error -like 'DOWN:*') {
+            $State.WinRm.Error = $null
+        }
+    }
+
+    # Invalidate stale AD/DNS cached health indicators immediately when core services fail or live SRV probes fail.
+    if ($State.AdInfo -and $State.AdInfo.Available) {
+        $adDown = @($State.AdInfo.Services | Where-Object { $_.Name -in @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'W32Time') -and $_.Status -ne 'Running' })
+        if ($adDown.Count) {
+            $State.AdInfo.Error = "DOWN: $($adDown | ForEach-Object { "$($_.Name)=$($_.Status)" } | Join-String -Separator ', ')"
+        } elseif ($State.AdInfo.Error -like 'DOWN:*') {
+            $State.AdInfo.Error = $null
+        }
+    }
+
+    if ($State.DnsProbes) {
+        $dnsDownSvc = if ($svcLive.ContainsKey('DNS') -and $svcLive['DNS'].Status -ne 'Running') { $svcLive['DNS'].Status } else { $null }
+        $liveDnsRows = @($State.MonitorRows | Where-Object { $_.Section -eq 'Dns' -and $_.Key -like 'dns/*' })
+        $dnsBySrv = @{}
+        foreach ($dr in $liveDnsRows) { $dnsBySrv[$dr.Name.ToLowerInvariant()] = $dr }
+
+        foreach ($p in @($State.DnsProbes)) {
+            if ($dnsDownSvc) {
+                $p.Passed = $false
+                $p.Details = "DOWN: DNS service is $dnsDownSvc"
+            } else {
+                foreach ($srvName in $dnsBySrv.Keys) {
+                    if ($p.Check -like "*$srvName*") {
+                        $dr = $dnsBySrv[$srvName]
+                        $p.Passed = ($dr.Status -eq 'OK')
+                        $p.Details = if ($p.Passed) { $dr.Summary } else { "FAIL ($($dr.Status)): $($dr.Summary)" }
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+function Get-ScoredServiceAlerts {
+    param([object]$State)
+    $adDownList = @()
+    if ($State.AdInfo -and $State.AdInfo.Available) {
+        $adDownList = @($State.AdInfo.Services | Where-Object { $_.Name -in @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'W32Time') -and $_.Status -ne 'Running' } | ForEach-Object { "$($_.Name)=$($_.Status)" })
+    }
+    $dnsReasons = [Collections.Generic.List[string]]::new()
+    if ($State.Dns -and $State.Dns.Services) {
+        $dnsSvc = $State.Dns.Services | Where-Object Name -EQ 'DNS' | Select-Object -First 1
+        if ($dnsSvc -and $dnsSvc.Status -ne 'Running') { $dnsReasons.Add("DNS=$($dnsSvc.Status)") }
+    }
+    $dnsFailProbes = @($State.DnsProbes | Where-Object { -not $_.Passed }).Count
+    if ($dnsFailProbes -gt 0 -and -not $dnsReasons.Count) {
+        $dnsReasons.Add("$dnsFailProbes SRV probe(s) FAIL")
+    }
+    $winrmReason = ''
+    if ($State.WinRm -and $State.WinRm.ServiceStatus -ne 'Running') {
+        $winrmReason = "WinRM=$($State.WinRm.ServiceStatus)"
+    }
+    $downNames = [Collections.Generic.List[string]]::new()
+    if ($adDownList.Count) { $downNames.Add('AD') }
+    if ($dnsReasons.Count) { $downNames.Add('DNS') }
+    if ($winrmReason)      { $downNames.Add('WinRM') }
+
+    $summaryParts = [Collections.Generic.List[string]]::new()
+    if ($adDownList.Count) { $summaryParts.Add("AD ($($adDownList -join ', '))") }
+    if ($dnsReasons.Count) { $summaryParts.Add("DNS ($($dnsReasons -join ', '))") }
+    if ($winrmReason)      { $summaryParts.Add($winrmReason) }
+
+    [PSCustomObject]@{
+        AdDown      = ($adDownList.Count -gt 0)
+        AdDetail    = ($adDownList -join ', ')
+        DnsDown     = ($dnsReasons.Count -gt 0)
+        DnsDetail   = ($dnsReasons -join ', ')
+        WinRmDown   = [bool]$winrmReason
+        WinRmDetail = $winrmReason
+        AnyDown     = ($downNames.Count -gt 0)
+        DownNames   = $downNames.ToArray()
+        BannerText  = if ($summaryParts.Count) { "SCORED SERVICE DOWN: $($summaryParts -join ' | ')" } else { '' }
     }
 }
 
@@ -518,8 +598,11 @@ function Get-ConsoleLineColor {
 
 function Get-SectionAlertBadges {
     param([object]$State)
+    $alerts = Get-ScoredServiceAlerts -State $State
     $adBad = @($State.AdInfo.Services | Where-Object { $_.Status -ne 'Running' -and $_.Name -in @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'W32Time') }).Count
     $dnsBad = @($State.DnsProbes | Where-Object { -not $_.Passed }).Count
+    if ($alerts.DnsDown -and $dnsBad -eq 0) { $dnsBad = 1 }
+    $winrmBad = if ($alerts.WinRmDown) { 1 } else { 0 }
     $acctWarn = if ($State.Accounts) { @($State.Accounts.CleanupPlan).Count } else { 0 }
     $hardWarn = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
     if ($State.Hardening) { $hardWarn += @($State.Hardening.Exclusions).Count }
@@ -528,6 +611,7 @@ function Get-SectionAlertBadges {
     @{
         'AD'                = $adBad
         'DNS'               = $dnsBad
+        'WinRM'             = $winrmBad
         'Accounts & Groups' = $acctWarn
         'Hardening'         = $hardWarn
         'Firewall'          = $fwWarn
@@ -584,18 +668,20 @@ function Get-SectionLines {
     switch ($Section) {
         'Home' {
             $hp = $State.HostProfile
+            $alerts = Get-ScoredServiceAlerts -State $State
             $svcBad = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
             $apOk = @($State.AuditPolicy | Where-Object Compliant).Count
             $probeOk = @($State.DnsProbes | Where-Object Passed).Count
             $acctText = if ($State.Accounts -and -not $State.Accounts.Error) { "$($State.Accounts.Users.Count) users | $($State.Accounts.Groups.Count) groups | $($State.Accounts.CleanupPlan.Count) cleanup" } elseif ($State.Accounts -and $State.Accounts.Error) { "Unavailable ($($State.Accounts.Error))" } else { 'n/a' }
             $defText = if ($State.Hardening -and $State.Hardening.Defender) { "RT=$($State.Hardening.Defender.RealTimeEnabled) PUA=$($State.Hardening.Defender.PuaProtection) Excl=$($State.Hardening.Exclusions.Count)" } elseif ($State.Hardening -and $State.Hardening.DefenderError) { 'Defender unavailable' } else { 'n/a' }
-            @(
+            $banner = if ($alerts.AnyDown) { @("*** [FAIL] $($alerts.BannerText) ***", '') } else { @() }
+            $banner + @(
                 "Host       : $($hp.HostName) ($($hp.Profile)) | CIDR: $($State.SessionContext.InternalCidr)"
-                "AD         : $(if ($State.AdInfo.Available) { "AD DS/CS active ($($State.AdInfo.Services.Count) services)" } else { $State.AdInfo.Note })"
-                "DNS        : $(if ($State.Dns) { "$($State.Dns.Zones.Count) zones | Probes: $probeOk/$($State.DnsProbes.Count) PASS" } else { 'Not installed' })"
+                "AD         : $(if ($alerts.AdDown) { "[FAIL] DOWN: $($alerts.AdDetail)" } elseif ($State.AdInfo.Available) { "[OK  ] AD DS/CS active ($($State.AdInfo.Services.Count) services)" } else { $State.AdInfo.Note })"
+                "DNS        : $(if ($alerts.DnsDown) { "[FAIL] DOWN: $($alerts.DnsDetail)" } elseif ($State.Dns) { "[OK  ] $($State.Dns.Zones.Count) zones | Probes: $probeOk/$($State.DnsProbes.Count) PASS" } else { 'Not installed' })"
+                "WinRM      : $(if ($alerts.WinRmDown) { "[FAIL] DOWN: $($alerts.WinRmDetail)" } else { "[OK  ] $($State.WinRm.ServiceStatus) ($($State.WinRm.ServiceStartType)) | CBT=$($State.WinRm.CbtHardeningLevel)" })"
                 "Accounts   : $acctText"
                 "Hardening  : $svcBad svc attention | $defText"
-                "WinRM      : $($State.WinRm.ServiceStatus) ($($State.WinRm.ServiceStartType)) | CBT=$($State.WinRm.CbtHardeningLevel)"
                 "Scrape     : $($State.Scraper.Count) findings | Tools: $(@($State.Tools | Where-Object Installed).Count)/$($State.Tools.Count)"
                 "Firewall   : $($State.FirewallView.ScopeConflicts.Count) conflicts | $($State.FirewallView.ScoredBlocks.Count) scored blk | $($State.FirewallView.EditableLegacy.Count) legacy"
                 "Net        : $($hp.ListeningPorts.Count) listening | $($hp.ConnectionsCount) active est. | Hosts: $($State.HostsOverrides.Count)"
@@ -604,7 +690,12 @@ function Get-SectionLines {
         }
         'AD' {
             $ad = $State.AdInfo
-            $lines = @($ad.Note, '', '--- AD DS & AD CS Services ---')
+            $alerts = Get-ScoredServiceAlerts -State $State
+            $lines = @()
+            if ($alerts.AdDown) {
+                $lines += @("*** [FAIL] AD DOWN: $($alerts.AdDetail) ***", '')
+            }
+            $lines += @($ad.Note, '', '--- AD DS & AD CS Services ---')
             $lines += @($ad.Services | ForEach-Object { "  $($_.Name.PadRight(12)) : $($_.Status.PadRight(13)) ($($_.StartType))" })
             $lines += @('', '--- Kerberos (krbtgt) ---')
             if ($ad.Krbtgt) {
@@ -633,7 +724,12 @@ function Get-SectionLines {
                 @('DNS role is not installed on this host.')
             } else {
                 $d = $State.Dns
+                $alerts = Get-ScoredServiceAlerts -State $State
                 $dnsBackups = @($State.Backups | Where-Object Kind -EQ 'DNS')
+                $head = if ($alerts.DnsDown) {
+                    @("*** [FAIL] DNS DOWN: $($alerts.DnsDetail) ***", '')
+                } else { @() }
+                $head +
                 @('--- DNS & AD Core Services ---') +
                 @($d.Services | ForEach-Object { "  $($_.Name.PadRight(10)) : $($_.Status.PadRight(10)) ($($_.StartType))" }) +
                 @('', '--- Zones (Regular & AD-Integrated) ---') +
@@ -731,8 +827,12 @@ function Get-SectionLines {
         }
         'WinRM' {
             $w = $State.WinRm
+            $alerts = Get-ScoredServiceAlerts -State $State
             $winrmBackups = @($State.Backups | Where-Object Kind -EQ 'WinRM')
-            @(
+            $winrmHead = if ($alerts.WinRmDown) {
+                @("*** [FAIL] WinRM DOWN: $($alerts.WinRmDetail) ***", '')
+            } else { @() }
+            $winrmHead + @(
                 "Service       : $($w.ServiceStatus) ($($w.ServiceStartType))"
                 "Unencrypted   : $($w.AllowUnencrypted)"
                 "Service Basic : $($w.ServiceBasicAuth)"
@@ -920,6 +1020,10 @@ function Start-PaladwinConsoleFallback {
                 $extraHeaderH = $script:PaladwinBanner.Count
             }
             Write-Host (Format-BoxText $hdr $w) -ForegroundColor Cyan
+            $fbAlerts = Get-ScoredServiceAlerts -State $state
+            if ($fbAlerts.AnyDown) {
+                Write-Host (Format-BoxText " *** [FAIL] $($fbAlerts.BannerText) *** " $w) -ForegroundColor White -BackgroundColor Red
+            }
             $navBar = for ($i = 0; $i -lt $shortNav.Count; $i++) {
                 if ($i -eq $idx) { "[$($shortNav[$i])*]" } else { " $($shortNav[$i]) " }
             }
@@ -1343,6 +1447,14 @@ function Start-PaladwinTui {
                 $statusScheme = & $mkScheme (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black')
                 $btnScheme = & $mkScheme (& $mkAttr 'White' 'Blue') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Blue') (& $mkAttr 'Black' 'BrightYellow')
                 $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
+                $alertScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
+                $script:TuiSchemes = @{
+                    Panel  = $panelScheme
+                    Base   = $baseScheme
+                    Status = $statusScheme
+                    Alert  = $alertScheme
+                }
+                $script:ApplyViewScheme = $setViewScheme
 
                 & $setViewScheme $window $baseScheme
                 & $setViewScheme $bannerFrame $baseScheme
@@ -1382,19 +1494,64 @@ function Start-PaladwinTui {
 
         $renderView = {
             $s = $script:CurrentState
-            $topLeftText.Text = @(
-                "AD  : $(if($s.AdInfo.Available){"$($s.AdInfo.Services.Count) DS/CS svcs | AdcsWeb=$($s.AdInfo.AdcsWeb)"}else{$s.HostProfile.Profile})"
-                "DNS : $(if($s.Dns){"$($s.Dns.Zones.Count) zones | Probes $(@($s.DnsProbes|Where-Object Passed).Count)/$($s.DnsProbes.Count)"}else{'Not installed'})"
-                "Net : $($s.HostProfile.ListeningPorts.Count) listen | $($s.HostProfile.ConnectionsCount) est."
-            ) -join "`n"
+            $alerts = Get-ScoredServiceAlerts -State $s
+
+            if ($alerts.AnyDown) {
+                $window.Title = "PALADWIN | [DOWN: $($alerts.DownNames -join ', ')] | $($s.HostProfile.HostName) ($($SessionContext.InternalCidr))"
+                $bannerMeta.Text = @(
+                    "!! ALERT: SCORED SERVICE DOWN !!"
+                    "$($alerts.DownNames -join ', ') NOT RESPONDING"
+                    "Host: $($s.HostProfile.HostName) | $($SessionContext.InternalCidr)"
+                ) -join "`n"
+            } else {
+                $window.Title = "PALADWIN | $($s.HostProfile.HostName) ($($SessionContext.Profile) | $($SessionContext.InternalCidr))"
+                $bannerMeta.Text = @(
+                    "Host : $($s.HostProfile.HostName)"
+                    "Role : $($SessionContext.Profile)"
+                    "CIDR : $($SessionContext.InternalCidr)"
+                ) -join "`n"
+            }
+
+            $adLine = if ($alerts.AdDown) { "AD  : !! DOWN !! ($($alerts.AdDetail))" }
+                      elseif ($s.AdInfo.Available) { "AD  : OK ($($s.AdInfo.Services.Count) DS/CS svcs | Web=$($s.AdInfo.AdcsWeb))" }
+                      else { "AD  : $($s.HostProfile.Profile)" }
+            $dnsLine = if ($alerts.DnsDown) { "DNS : !! DOWN !! ($($alerts.DnsDetail))" }
+                       elseif ($s.Dns) { "DNS : OK ($($s.Dns.Zones.Count) zones | Probes $(@($s.DnsProbes|Where-Object Passed).Count)/$($s.DnsProbes.Count))" }
+                       else { 'DNS : Not installed' }
+            $topLeft.Title = if ($alerts.AdDown -or $alerts.DnsDown) { '!! AD & DNS - DOWN !!' } else { 'AD & DNS' }
+            $topLeftText.Text = @($adLine, $dnsLine, "Net : $($s.HostProfile.ListeningPorts.Count) listen | $($s.HostProfile.ConnectionsCount) est.") -join "`n"
 
             $apOk = @($s.AuditPolicy | Where-Object Compliant).Count
             $acctCnt = if ($s.Accounts) { @($s.Accounts.Users).Count } else { 0 }
+            $winrmLine = if ($alerts.WinRmDown) { "WinRM : !! DOWN !! ($($alerts.WinRmDetail))" } else { "WinRM : $($s.WinRm.ServiceStatus) | Users: $acctCnt" }
+            $topRight.Title = if ($alerts.WinRmDown) { '!! FW, WinRM & Audit - DOWN !!' } else { 'FW, WinRM & Audit' }
             $topRightText.Text = @(
                 "FW    : $($s.FirewallView.ScopeConflicts.Count) conflicts | $($s.FirewallView.ScoredBlocks.Count) blk"
-                "WinRM : $($s.WinRm.ServiceStatus) | Users: $acctCnt"
+                $winrmLine
                 "Audit : $apOk/$($s.AuditPolicy.Count) OK | Scrape: $($s.Scraper.Count) | Bkup: $($s.Backups.Count)"
             ) -join "`n"
+
+            if ($script:TuiSchemes -and $script:ApplyViewScheme) {
+                $leftScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $rightScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $metaScheme = if ($alerts.AnyDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Base }
+                & $script:ApplyViewScheme $topLeft $leftScheme
+                & $script:ApplyViewScheme $topLeftText $leftScheme
+                & $script:ApplyViewScheme $topRight $rightScheme
+                & $script:ApplyViewScheme $topRightText $rightScheme
+                & $script:ApplyViewScheme $bannerMeta $metaScheme
+                if ($alerts.AnyDown) {
+                    $statusLabel.Text = "[ALERT] $($alerts.BannerText)"
+                    & $script:ApplyViewScheme $statusLabel $script:TuiSchemes.Alert
+                } elseif ($statusLabel.Text.StartsWith('[ALERT]')) {
+                    $statusLabel.Text = ''
+                    & $script:ApplyViewScheme $statusLabel $script:TuiSchemes.Status
+                }
+            } elseif ($alerts.AnyDown) {
+                $statusLabel.Text = "[ALERT] $($alerts.BannerText)"
+            } elseif ($statusLabel.Text.StartsWith('[ALERT]')) {
+                $statusLabel.Text = ''
+            }
 
             $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
