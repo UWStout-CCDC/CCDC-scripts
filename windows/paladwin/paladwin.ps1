@@ -536,6 +536,31 @@ function Get-SectionAlertBadges {
     }
 }
 
+$script:PaladwinSplash = @'
+                             ,--,                                                                     
+,-.----.                  ,---.'|                                                                ,--. 
+\    /  \     ,---,       |   | :      ,---,           ,---,               .---.   ,---,       ,--.'| 
+|   :    \   '  .' \      :   : |     '  .' \        .'  .' `\            /. ./|,`--.' |   ,--,:  : | 
+|   |  .\ : /  ;    '.    |   ' :    /  ;    '.    ,---.'     \       .--'.  ' ;|   :  :,`--.'`|  ' : 
+.   :  |: |:  :       \   ;   ; '   :  :       \   |   |  .`\  |     /__./ \ : |:   |  '|   :  :  | | 
+|   |   \ ::  |   /\   \  '   | |__ :  |   /\   \  :   : |  '  | .--'.  '   \' .|   :  |:   |   \ | : 
+|   : .   /|  :  ' ;.   : |   | :.'||  :  ' ;.   : |   ' '  ;  :/___/ \ |    ' ''   '  ;|   : '  '; | 
+;   | |`-' |  |  ;/  \   \'   :    ;|  |  ;/  \   \'   | ;  .  |;   \  \;      :|   |  |'   ' ;.    ; 
+|   | ;    '  :  | \  \ ,'|   |  ./ '  :  | \  \ ,'|   | :  |  ' \   ;  `      |'   :  ;|   | | \   | 
+:   ' |    |  |  '  '--'  ;   : ;   |  |  '  '--'  '   : | /  ;   .   \    .\  ;|   |  ''   : |  ; .' 
+:   : :    |  :  :        |   ,/    |  :  :        |   | '` ,/     \   \   ' \ |'   :  ||   | '`--'   
+|   | :    |  | ,'        '---'     |  | ,'        ;   :  .'        :   '  |--" ;   |.' '   : |       
+`---'.|    `--''                    `--''          |   ,.'           \   \ ;    '---'   ;   |.'       
+  `---`                                            '---'              '---"             '---'         
+'@
+
+$script:PaladwinBanner = (@'
+   ___  ___   __   ___   ___ _      _______  __
+  / _ \/ _ | / /  / _ | / _ \ | /| / /  _/ |/ /
+ / ___/ __ |/ /__/ __ |/ // / |/ |/ // //    / 
+/_/  /_/ |_/____/_/ |_/____/|__/|__/___/_/|_/  
+'@ -split '\r?\n')
+
 $script:SectionNames = @('Home', 'AD', 'DNS', 'WinRM', 'Accounts & Groups', 'Hardening', 'Scraper', 'Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
 $script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:WinRM', '5:Accts', '6:Hard', '7:Scrp', '8:Tools', '9:FW', '0:Net', '-:Logs', '=:Bkup')
 
@@ -887,6 +912,13 @@ function Start-PaladwinConsoleFallback {
             } catch {}
 
             $hdr = " PALADWIN | $($state.HostProfile.HostName) ($($state.HostProfile.Profile)) | CIDR $($SessionContext.InternalCidr) | Updated $($state.CollectedUtc.Substring(11,8))Z "
+            $extraHeaderH = 0
+            if ($h -ge 28) {
+                foreach ($bLine in $script:PaladwinBanner) {
+                    Write-Host (Format-BoxText $bLine $w) -ForegroundColor Cyan
+                }
+                $extraHeaderH = $script:PaladwinBanner.Count
+            }
             Write-Host (Format-BoxText $hdr $w) -ForegroundColor Cyan
             $navBar = for ($i = 0; $i -lt $shortNav.Count; $i++) {
                 if ($i -eq $idx) { "[$($shortNav[$i])*]" } else { " $($shortNav[$i]) " }
@@ -927,7 +959,7 @@ function Start-PaladwinConsoleFallback {
                     "Bkup  : $(@($state.Backups).Count) saved | $(@($state.RecentActions).Count) actions logged"
                 ) $colW 4
 
-                $actH = [Math]::Max(4, $h - 17)
+                $actH = [Math]::Max(4, $h - 17 - $extraHeaderH)
                 $actLines = if ($state.MonitorActivity.Count) {
                     @($state.MonitorActivity | Select-Object -First $actH | ForEach-Object { "$($_.Time) [$($_.Severity)] $($_.Category): $($_.Summary)" })
                 } else {
@@ -940,7 +972,7 @@ function Start-PaladwinConsoleFallback {
                 foreach ($line in $boxAct) { Write-Host $line -ForegroundColor (Get-ConsoleLineColor $line) }
             } else {
                 $allLines = @(Get-SectionLines -State $state -Section $sections[$idx])
-                $bodyH = [Math]::Max(8, $h - 7)
+                $bodyH = [Math]::Max(8, $h - 7 - $extraHeaderH)
                 $maxScroll = [Math]::Max(0, $allLines.Count - $bodyH)
                 if ($scroll -gt $maxScroll) { $scroll = $maxScroll }
                 $slice = @($allLines | Select-Object -Skip $scroll -First $bodyH)
@@ -1137,9 +1169,33 @@ function Start-PaladwinTui {
             }
         } catch {}
 
+        $bannerFrame = [Terminal.Gui.ViewBase.View]::new()
+        $bannerFrame.X = 0; $bannerFrame.Y = 0
+        $bannerFrame.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $bannerFrame.Height = 4
+        $bannerFrame.CanFocus = $false
+
+        $bannerLabel = [Terminal.Gui.Views.Label]::new()
+        $bannerLabel.X = 1; $bannerLabel.Y = 0
+        $bannerLabel.Width = 49; $bannerLabel.Height = 4
+        $bannerLabel.CanFocus = $false
+        $bannerLabel.Text = ($script:PaladwinBanner -join "`n")
+
+        $bannerMeta = [Terminal.Gui.Views.Label]::new()
+        $bannerMeta.X = 52; $bannerMeta.Y = 0
+        $bannerMeta.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $bannerMeta.Height = 3
+        $bannerMeta.CanFocus = $false
+        $bannerMeta.Text = @(
+            "Host : $($script:CurrentState.HostProfile.HostName)"
+            "Role : $($SessionContext.Profile)"
+            "CIDR : $($SessionContext.InternalCidr)"
+        ) -join "`n"
+        $null = $bannerFrame.Add($bannerLabel, $bannerMeta)
+
         $navFrame = [Terminal.Gui.Views.FrameView]::new()
         $navFrame.Title = 'Sections'
-        $navFrame.X = 0; $navFrame.Y = 0; $navFrame.Width = 26
+        $navFrame.X = 0; $navFrame.Y = 4; $navFrame.Width = 26
         $navFrame.Height = [Terminal.Gui.ViewBase.Dim]::Fill(3)
 
         $navList = [Terminal.Gui.Views.ListView]::new()
@@ -1150,7 +1206,7 @@ function Start-PaladwinTui {
         $null = $navFrame.Add($navList)
 
         $topRow = [Terminal.Gui.ViewBase.View]::new()
-        $topRow.X = 26; $topRow.Y = 0
+        $topRow.X = 26; $topRow.Y = 4
         $topRow.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $topRow.Height = 7
 
@@ -1179,7 +1235,7 @@ function Start-PaladwinTui {
 
         $listBox = [Terminal.Gui.Views.FrameView]::new()
         $listBox.Title = 'Items'
-        $listBox.X = 26; $listBox.Y = 7
+        $listBox.X = 26; $listBox.Y = 11
         $listBox.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $listBox.Height = [Terminal.Gui.ViewBase.Dim]::Fill(3)
 
@@ -1289,6 +1345,9 @@ function Start-PaladwinTui {
                 $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
 
                 & $setViewScheme $window $baseScheme
+                & $setViewScheme $bannerFrame $baseScheme
+                & $setViewScheme $bannerLabel $panelScheme
+                & $setViewScheme $bannerMeta $baseScheme
                 & $setViewScheme $navFrame $menuScheme
                 & $setViewScheme $navList $menuScheme
                 & $setViewScheme $topLeft $panelScheme
@@ -1570,7 +1629,7 @@ function Start-PaladwinTui {
 
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+        $null = $window.Add($bannerFrame, $navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
 
         $script:LastRenderedSection = ''
         $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
@@ -1615,6 +1674,10 @@ function Start-PaladwinTui {
         $app.Dispose()
     }
 }
+
+try { Clear-Host } catch {}
+Write-Host $script:PaladwinSplash -ForegroundColor Red -BackgroundColor Black
+Start-Sleep -Milliseconds 1200
 
 $hostProfile = Get-PaladwinHostProfile
 $savedConfig = if (-not $Reconfigure) { Get-PaladwinConfig -ConfigFile $script:Workspace.ConfigFile } else { $null }
