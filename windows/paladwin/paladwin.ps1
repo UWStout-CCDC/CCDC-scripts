@@ -587,13 +587,26 @@ function Merge-BoxColumns {
     }
 }
 
+function Get-RowTone {
+    param([string]$Line)
+    if ($Line -match '^\s*---\s|^\s+\[(Essential|RemoteAccess|BaseSurface)\]\s*$|^\s+\[(AD|DNS|WinRM|Firewall|Other)\]\s+\(\d+\)\s*$') { return 'Header' }
+    if ($Line -match '\[FAIL\]|\[ERROR\]|\[ERR\s*\]|\[HIGH\s*\]|SCORED_BLOCK|BLOCKS_SCORED|DISABLED|DOWN:|Error:|unavailable:') { return 'Fail' }
+    if ($Line -match '\[STALE\]|\[UNKNOWN\]|\[WAIT\]') { return 'Stale' }
+    if ($Line -match '\[WARN\]|\[GAP\]|\[MISSING\]|\[REVIEW\]|SCOPE_CONFLICT|\[MEDIUM\]') { return 'Warn' }
+    if ($Line -match '\[PASS\]|\[OK\s*\]|\[READY\]|Running') { return 'Ok' }
+    return 'Normal'
+}
+
 function Get-ConsoleLineColor {
     param([string]$Line)
-    if ($Line -match '^\s*---\s') { return [ConsoleColor]::Cyan }
-    if ($Line -match '\[FAIL\]|\[ERROR\]|\[HIGH\s*\]|SCORED_BLOCK|DISABLED|Error:|unavailable:') { return [ConsoleColor]::Red }
-    if ($Line -match '\[WARN\]|\[GAP\]|\[MISSING\]|SCOPE_CONFLICT|\[STALE\]|\[MEDIUM\]|\[UNKNOWN\]') { return [ConsoleColor]::Yellow }
-    if ($Line -match '\[PASS\]|\[OK\s*\]|Running|\[READY\]') { return [ConsoleColor]::Green }
-    return [ConsoleColor]::Gray
+    switch (Get-RowTone $Line) {
+        'Header' { [ConsoleColor]::DarkYellow }
+        'Fail'   { [ConsoleColor]::Red }
+        'Stale'  { [ConsoleColor]::Magenta }
+        'Warn'   { [ConsoleColor]::Yellow }
+        'Ok'     { [ConsoleColor]::Green }
+        default  { [ConsoleColor]::White }
+    }
 }
 
 function Get-SectionAlertBadges {
@@ -696,7 +709,10 @@ function Get-SectionLines {
                 $lines += @("*** [FAIL] AD DOWN: $($alerts.AdDetail) ***", '')
             }
             $lines += @($ad.Note, '', '--- AD DS & AD CS Services ---')
-            $lines += @($ad.Services | ForEach-Object { "  $($_.Name.PadRight(12)) : $($_.Status.PadRight(13)) ($($_.StartType))" })
+            $lines += @($ad.Services | ForEach-Object {
+                $tag = if ($_.Status -eq 'Running') { 'OK  ' } elseif ($_.Name -in @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'W32Time')) { 'FAIL' } else { 'WARN' }
+                "  [$tag] $($_.Name.PadRight(12)) : $($_.Status.PadRight(13)) ($($_.StartType))"
+            })
             $lines += @('', '--- Kerberos (krbtgt) ---')
             if ($ad.Krbtgt) {
                 $lines += @(
@@ -731,11 +747,15 @@ function Get-SectionLines {
                 } else { @() }
                 $head +
                 @('--- DNS & AD Core Services ---') +
-                @($d.Services | ForEach-Object { "  $($_.Name.PadRight(10)) : $($_.Status.PadRight(10)) ($($_.StartType))" }) +
+                @($d.Services | ForEach-Object {
+                    $tag = if ($_.Status -eq 'Running') { 'OK  ' } else { 'FAIL' }
+                    "  [$tag] $($_.Name.PadRight(10)) : $($_.Status.PadRight(10)) ($($_.StartType))"
+                }) +
                 @('', '--- Zones (Regular & AD-Integrated) ---') +
                 @($d.Zones | ForEach-Object { "  $($_.ZoneName) | $($_.ZoneType) | DS=$($_.IsDsIntegrated) | Update=$($_.DynamicUpdate) | Paused=$($_.IsPaused)" }) +
-                @('', "Forwarders : $($d.Forwarders -join ', ')") +
-                @(if ($d.Logging) { "Logging    : Level=$($d.Logging.EventLogLevel) Queries=$($d.Logging.Queries) Analytical=$($d.Logging.AnalyticalLogEnabled)" } else { 'Logging    : Unavailable' }) +
+                @('', '--- DNS Configuration ---') +
+                @("  Forwarders : $($d.Forwarders -join ', ')") +
+                @(if ($d.Logging) { "  Logging    : Level=$($d.Logging.EventLogLevel) Queries=$($d.Logging.Queries) Analytical=$($d.Logging.AnalyticalLogEnabled)" } else { '  Logging    : Unavailable' }) +
                 @('', '--- AD Locator & DNS Probes ---') +
                 @($State.DnsProbes | ForEach-Object { "  [$(if($_.Passed){'PASS'}else{'FAIL'})] $($_.Check) -> $($_.Details)" }) +
                 @('', '--- DNS Backups (F6 / [D] Backup | [Z] Restore) ---') +
@@ -752,8 +772,9 @@ function Get-SectionLines {
                 $enabled = @($ac.Users | Where-Object Enabled).Count
                 $disabled = @($ac.Users | Where-Object { -not $_.Enabled }).Count
                 $lines = @(
-                    "Users  : $($ac.Users.Count) total ($enabled enabled, $disabled disabled)"
-                    "Groups : $($ac.Groups.Count) total"
+                    '--- Summary ---'
+                    "  Users  : $($ac.Users.Count) total ($enabled enabled, $disabled disabled)"
+                    "  Groups : $($ac.Groups.Count) total"
                     ''
                     '--- Privileged Group Cleanup Preview (Read-Only) ---'
                 )
@@ -811,9 +832,12 @@ function Get-SectionLines {
                 $lines += '  No security policy snapshot loaded.'
             }
             $lines += @('', '--- Service Hardening Inventory ---')
+            $firstSvcGrp = $true
             foreach ($grp in @('Essential', 'RemoteAccess', 'BaseSurface')) {
                 $grpSvcs = @($State.Services | Where-Object Group -EQ $grp)
                 if (-not $grpSvcs.Count) { continue }
+                if (-not $firstSvcGrp) { $lines += '' }
+                $firstSvcGrp = $false
                 $lines += "  [$grp]"
                 $lines += @($grpSvcs | ForEach-Object {
                     $tag = if ($grp -eq 'Essential' -and $_.Status -ne 'Running' -and $_.Name -ne 'TermService') { 'WARN' }
@@ -832,13 +856,15 @@ function Get-SectionLines {
             $winrmHead = if ($alerts.WinRmDown) {
                 @("*** [FAIL] WinRM DOWN: $($alerts.WinRmDetail) ***", '')
             } else { @() }
+            $winrmTag = if ($w.ServiceStatus -eq 'Running') { 'OK  ' } else { 'FAIL' }
             $winrmHead + @(
-                "Service       : $($w.ServiceStatus) ($($w.ServiceStartType))"
-                "Unencrypted   : $($w.AllowUnencrypted)"
-                "Service Basic : $($w.ServiceBasicAuth)"
-                "Client Basic  : $($w.ClientBasicAuth)"
-                "CBT Level     : $($w.CbtHardeningLevel)"
-                $(if ($w.Error) { "Note          : $($w.Error)" } else { 'WSMan Status  : Readable' })
+                '--- WinRM Configuration ---'
+                "  [$winrmTag] Service         : $($w.ServiceStatus) ($($w.ServiceStartType))"
+                "  Unencrypted           : $($w.AllowUnencrypted)"
+                "  Service Basic         : $($w.ServiceBasicAuth)"
+                "  Client Basic          : $($w.ClientBasicAuth)"
+                "  CBT Level             : $($w.CbtHardeningLevel)"
+                $(if ($w.Error) { "  Note                  : $($w.Error)" } else { '  WSMan Status          : Readable' })
                 ''
                 '--- Listeners ---'
             ) + @($w.Listeners | ForEach-Object { "  $($_.Transport) $($_.Address):$($_.Port) enabled=$($_.Enabled)" }) + @(
@@ -877,7 +903,7 @@ function Get-SectionLines {
             $fwBackups = @($State.Backups | Where-Object Kind -EQ 'Firewall')
             @('--- Profiles ---') +
             @($fv.Profiles | ForEach-Object { "  $($_.Name.PadRight(8)) : Enabled=$($_.Enabled) | In=$($_.DefaultInbound) | Out=$($_.DefaultOutbound)" }) +
-            @("Summary  : $($fv.ScopeConflicts.Count) scope conflicts | $($fv.ScoredBlocks.Count) scored blocks | $($fv.EditableLegacy.Count) editable legacy") +
+            @("  Summary  : $($fv.ScopeConflicts.Count) scope conflicts | $($fv.ScoredBlocks.Count) scored blocks | $($fv.EditableLegacy.Count) editable legacy") +
             @('', '--- Firewall Backups ([F] Restore Latest .wfw) ---') +
             @(if ($fwBackups.Count) { $fwBackups | Select-Object -First 5 | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No .wfw backups saved yet.' }) +
             @('', '--- Active Rules ---') +
@@ -890,8 +916,9 @@ function Get-SectionLines {
             $hp = $State.HostProfile
             $netMon = @($State.MonitorRows | Where-Object { $_.Section -in @('Network', 'Connections', 'Connectivity', 'Dns', 'Events') })
             @(
-                "IPv4       : $($hp.IPv4Addresses -join ', ') | GW: $($hp.Gateways -join ', ')"
-                "DNS Client : $($hp.DnsServers -join ', ') | Hosts overrides: $($State.HostsOverrides.Count)"
+                '--- Interface & DNS Client ---'
+                "  IPv4       : $($hp.IPv4Addresses -join ', ') | GW: $($hp.Gateways -join ', ')"
+                "  DNS Client : $($hp.DnsServers -join ', ') | Hosts overrides: $($State.HostsOverrides.Count)"
                 ''
                 '--- Listening TCP Ports ---'
             ) + @($hp.ListeningPorts | ForEach-Object { "  $($_.LocalAddress):$($_.LocalPort)  ($($_.Process))" }) + @(
@@ -906,8 +933,9 @@ function Get-SectionLines {
             $apOk = @($State.AuditPolicy | Where-Object Compliant).Count
             $evLogs = @($State.Scraper | Where-Object Category -EQ 'EventLogConfiguration')
             @(
-                "AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) (F8 / [A] Fix AuditPol & PS Logging)"
-                "DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) (F9 / [L] Enable)" } else { 'Unavailable / Not installed' })"
+                '--- Logging Summary ---'
+                "  AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) (F8 / [A] Fix AuditPol & PS Logging)"
+                "  DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) (F9 / [L] Enable)" } else { 'Unavailable / Not installed' })"
                 ''
                 '--- Audit Policy Subcategories ---'
             ) + @($State.AuditPolicy | ForEach-Object {
@@ -924,16 +952,20 @@ function Get-SectionLines {
         'Backups & Actions' {
             $bkGroups = @('AD', 'DNS', 'WinRM', 'Firewall', 'Other')
             $lines = @(
-                "Total Backups : $(@($State.Backups).Count) | Workspace: $($script:Workspace.BackupsDirectory)"
-                'Hotkeys       : [D] DNS Backup | [Z] DNS Restore | [B] WinRM Backup | [F] FW Restore Latest .wfw'
-                'Other Targets : GPO / ntdsutil / Registry / IIS (AD CS Web) can be saved as manual snapshots under backups\.'
+                '--- Overview ---'
+                "  Total Backups : $(@($State.Backups).Count) | Workspace: $($script:Workspace.BackupsDirectory)"
+                '  Hotkeys       : [D] DNS Backup | [Z] DNS Restore | [B] WinRM Backup | [F] FW Restore Latest .wfw'
+                '  Other Targets : GPO / ntdsutil / Registry / IIS (AD CS Web) can be saved as manual snapshots under backups\.'
                 ''
                 '--- Saved Backups ---'
             )
             if (@($State.Backups).Count) {
+                $firstBkGrp = $true
                 foreach ($k in $bkGroups) {
                     $items = @($State.Backups | Where-Object Kind -EQ $k)
                     if (-not $items.Count) { continue }
+                    if (-not $firstBkGrp) { $lines += '' }
+                    $firstBkGrp = $false
                     $lines += "  [$k] ($($items.Count))"
                     $lines += @($items | ForEach-Object { "    $($_.Name) | $($_.Path)" })
                 }
@@ -1015,11 +1047,11 @@ function Start-PaladwinConsoleFallback {
             $extraHeaderH = 0
             if ($h -ge 28) {
                 foreach ($bLine in $script:PaladwinBanner) {
-                    Write-Host (Format-BoxText $bLine $w) -ForegroundColor Cyan
+                    Write-Host (Format-BoxText $bLine $w) -ForegroundColor DarkYellow
                 }
                 $extraHeaderH = $script:PaladwinBanner.Count
             }
-            Write-Host (Format-BoxText $hdr $w) -ForegroundColor Cyan
+            Write-Host (Format-BoxText $hdr $w) -ForegroundColor DarkYellow
             $fbAlerts = Get-ScoredServiceAlerts -State $state
             if ($fbAlerts.AnyDown) {
                 Write-Host (Format-BoxText " *** [FAIL] $($fbAlerts.BannerText) *** " $w) -ForegroundColor White -BackgroundColor Red
@@ -1027,7 +1059,7 @@ function Start-PaladwinConsoleFallback {
             $navBar = for ($i = 0; $i -lt $shortNav.Count; $i++) {
                 if ($i -eq $idx) { "[$($shortNav[$i])*]" } else { " $($shortNav[$i]) " }
             }
-            Write-Host (Format-BoxText ($navBar -join ' ') $w) -ForegroundColor Yellow
+            Write-Host (Format-BoxText ($navBar -join ' ') $w) -ForegroundColor DarkYellow
 
             if ($idx -eq 0) {
                 $colW = [Math]::Floor(($w - 2) / 2)
@@ -1071,8 +1103,8 @@ function Start-PaladwinConsoleFallback {
                 }
                 $boxAct = New-BoxLines 'Live Activity & Queries' $actLines $w $actH
 
-                foreach ($line in (Merge-BoxColumns $boxAd $boxDns)) { Write-Host $line -ForegroundColor Gray }
-                foreach ($line in (Merge-BoxColumns $boxWinRm $boxFw)) { Write-Host $line -ForegroundColor Gray }
+                foreach ($line in (Merge-BoxColumns $boxAd $boxDns)) { Write-Host $line -ForegroundColor White }
+                foreach ($line in (Merge-BoxColumns $boxWinRm $boxFw)) { Write-Host $line -ForegroundColor White }
                 foreach ($line in $boxAct) { Write-Host $line -ForegroundColor (Get-ConsoleLineColor $line) }
             } else {
                 $allLines = @(Get-SectionLines -State $state -Section $sections[$idx])
@@ -1082,13 +1114,13 @@ function Start-PaladwinConsoleFallback {
                 $slice = @($allLines | Select-Object -Skip $scroll -First $bodyH)
                 $title = "$($sections[$idx]) ($($scroll+1)-$([Math]::Min($allLines.Count, $scroll+$bodyH))/$($allLines.Count))"
                 foreach ($line in (New-BoxLines $title $slice $w $bodyH)) {
-                    $color = if ($line.StartsWith('┌') -or $line.StartsWith('└')) { [ConsoleColor]::DarkCyan } else { Get-ConsoleLineColor $line }
+                    $color = if ($line.StartsWith('┌') -or $line.StartsWith('└')) { [ConsoleColor]::White } else { Get-ConsoleLineColor $line }
                     Write-Host $line -ForegroundColor $color
                 }
             }
 
-            Write-Host (Format-BoxText "Status: $statusNote" $w) -ForegroundColor Green
-            Write-Host (Format-BoxText 'Keys: [1-9,0,-,=]/Tab View | [j/k/Arrows] Scroll | [I] Install Tool | [R] Refresh | [D/Z] DNS Bkup/Res | [B] WinRM Bkup | [F] FW Res | [S] Scrape | [A] AuditPol | [L] DNS Log | [E] Export | [Q] Quit' $w) -ForegroundColor Cyan
+            Write-Host (Format-BoxText "Status: $statusNote" $w) -ForegroundColor DarkYellow
+            Write-Host (Format-BoxText 'Keys: [1-9,0,-,=]/Tab View | [j/k/Arrows] Scroll | [I] Install Tool | [R] Refresh | [D/Z] DNS Bkup/Res | [B] WinRM Bkup | [F] FW Res | [S] Scrape | [A] AuditPol | [L] DNS Log | [E] Export | [Q] Quit' $w) -ForegroundColor DarkYellow
         }
 
         if (-not [Console]::KeyAvailable) {
@@ -1343,10 +1375,36 @@ function Start-PaladwinTui {
         $listBox.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $listBox.Height = [Terminal.Gui.ViewBase.Dim]::Fill(3)
 
-        $itemList = [Terminal.Gui.Views.ListView]::new()
-        $itemList.X = 0; $itemList.Y = 0
-        $itemList.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
-        $itemList.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $tableType = 'Terminal.Gui.Views.TableView' -as [type]
+        $dtSourceType = 'Terminal.Gui.Views.DataTableSource' -as [type]
+        $useTableView = $false
+        $itemList = $null
+        if ($tableType -and $dtSourceType) {
+            try {
+                $tv = $tableType::new()
+                $tv.X = 0; $tv.Y = 0
+                $tv.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+                $tv.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+                $tv.FullRowSelect = $true
+                if ($tv.PSObject.Properties['Style'] -and $tv.Style) {
+                    $st = $tv.Style
+                    foreach ($boolOff in @('ShowHeaders', 'AlwaysShowHeaders', 'ShowVerticalHeaderLines', 'ShowVerticalCellLines', 'ShowHorizontalHeaderUnderline', 'ShowHorizontalScrollIndicators')) {
+                        if ($st.PSObject.Properties[$boolOff]) { $st.$boolOff = $false }
+                    }
+                    if ($st.PSObject.Properties['ExpandLastColumn']) { $st.ExpandLastColumn = $true }
+                }
+                $itemList = $tv
+                $useTableView = $true
+            } catch {
+                $useTableView = $false
+            }
+        }
+        if (-not $useTableView) {
+            $itemList = [Terminal.Gui.Views.ListView]::new()
+            $itemList.X = 0; $itemList.Y = 0
+            $itemList.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $itemList.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        }
         $null = $listBox.Add($itemList)
 
         $statusLabel = [Terminal.Gui.Views.Label]::new()
@@ -1385,6 +1443,21 @@ function Start-PaladwinTui {
             $colorNameType = ('Terminal.Gui.Drawing.ColorName' -as [type]) ?? ('Terminal.Gui.ColorName' -as [type])
             $resolveColor = {
                 param([string]$Name)
+                $rgbMap = @{
+                    Black = @(0,0,0); White = @(255,255,255); Cyan = @(0,175,175); BrightCyan = @(0,255,255)
+                    Blue = @(0,95,175); BrightYellow = @(255,255,85); BrightGreen = @(85,255,85)
+                    Green = @(0,150,0); Orange = @(255,140,0); DarkOrange = @(175,75,0)
+                    BrightMagenta = @(255,85,255); DarkGray = @(68,68,68); Red = @(175,0,0); BrightRed = @(255,85,85)
+                }
+                # Orange / DarkOrange are absent from ColorName; use RGB directly and fall back to Green if unsupported.
+                if ($Name -in @('Orange', 'DarkOrange')) {
+                    $rgb = $rgbMap[$Name]
+                    try {
+                        return $colorType::new([int]$rgb[0], [int]$rgb[1], [int]$rgb[2])
+                    } catch {
+                        $Name = if ($Name -eq 'Orange') { 'BrightGreen' } else { 'Green' }
+                    }
+                }
                 if ($colorNameType -and $colorNameType.IsEnum) {
                     try { return $colorType::new([Enum]::Parse($colorNameType, $Name)) } catch {}
                 }
@@ -1395,11 +1468,7 @@ function Start-PaladwinTui {
                 if ($prop) { return $prop.GetValue($null) }
                 $fld = $colorType.GetField($Name, [Reflection.BindingFlags]'Public,Static')
                 if ($fld) { return $fld.GetValue($null) }
-                $rgb = @{
-                    Black = @(0,0,0); White = @(220,220,220); Cyan = @(0,175,175); BrightCyan = @(0,255,255)
-                    Blue = @(0,95,175); BrightYellow = @(255,255,85); BrightGreen = @(85,255,85)
-                    DarkGray = @(68,68,68); Red = @(175,0,0); BrightRed = @(255,85,85)
-                }[$Name]
+                $rgb = $rgbMap[$Name]
                 return $colorType::new([int]$rgb[0], [int]$rgb[1], [int]$rgb[2])
             }
             if ($schemeType -and $attrType -and $colorType) {
@@ -1440,33 +1509,67 @@ function Start-PaladwinTui {
                     }
                 }
 
-                $baseScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightYellow')
-                $menuScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'Black' 'Cyan') (& $mkAttr 'Black' 'BrightYellow')
-                $itemsScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightCyan')
-                $panelScheme = & $mkScheme (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'White' 'Blue') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Blue')
-                $statusScheme = & $mkScheme (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black')
-                $btnScheme = & $mkScheme (& $mkAttr 'White' 'Blue') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Blue') (& $mkAttr 'Black' 'BrightYellow')
-                $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
-                $alertScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
+                # Primary accent: Orange (falls back to Green if RGB Color ctor is unavailable). Outlines & body text stay White.
+                $baseScheme   = & $mkScheme (& $mkAttr 'White' 'Black')      (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'Orange' 'Black')            (& $mkAttr 'Black' 'BrightYellow')
+                $frameScheme  = & $mkScheme (& $mkAttr 'White' 'Black')      (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'Orange' 'Black')            (& $mkAttr 'Black' 'BrightYellow')
+                $menuScheme   = & $mkScheme (& $mkAttr 'White' 'Black')      (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'Orange' 'Black')            (& $mkAttr 'Black' 'BrightYellow')
+                $itemsScheme  = & $mkScheme (& $mkAttr 'White' 'Black')      (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'Orange' 'Black')            (& $mkAttr 'Black' 'BrightYellow')
+                $panelScheme  = & $mkScheme (& $mkAttr 'Orange' 'Black')     (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'BrightYellow' 'Black')      (& $mkAttr 'Black' 'Orange')
+                $statusScheme = & $mkScheme (& $mkAttr 'Orange' 'Black')     (& $mkAttr 'Orange' 'Black')       (& $mkAttr 'Orange' 'Black')            (& $mkAttr 'Orange' 'Black')
+                $btnScheme    = & $mkScheme (& $mkAttr 'White' 'DarkOrange') (& $mkAttr 'Black' 'Orange')       (& $mkAttr 'BrightYellow' 'DarkOrange') (& $mkAttr 'Black' 'Orange')
+                $quitScheme   = & $mkScheme (& $mkAttr 'White' 'Red')        (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Red')        (& $mkAttr 'Black' 'BrightYellow')
+                $alertScheme  = & $mkScheme (& $mkAttr 'White' 'Red')        (& $mkAttr 'BrightYellow' 'Red')   (& $mkAttr 'BrightYellow' 'Red')        (& $mkAttr 'Black' 'BrightYellow')
+                $rowSchemes = @{
+                    'Ok'     = (& $mkScheme (& $mkAttr 'BrightGreen' 'Black')   (& $mkAttr 'Black' 'BrightGreen')   (& $mkAttr 'BrightGreen' 'Black')   (& $mkAttr 'Black' 'BrightGreen'))
+                    'Fail'   = (& $mkScheme (& $mkAttr 'BrightRed' 'Black')     (& $mkAttr 'Black' 'BrightRed')     (& $mkAttr 'BrightRed' 'Black')     (& $mkAttr 'Black' 'BrightRed'))
+                    'Warn'   = (& $mkScheme (& $mkAttr 'BrightYellow' 'Black')  (& $mkAttr 'Black' 'BrightYellow')  (& $mkAttr 'BrightYellow' 'Black')  (& $mkAttr 'Black' 'BrightYellow'))
+                    'Stale'  = (& $mkScheme (& $mkAttr 'BrightMagenta' 'Black') (& $mkAttr 'Black' 'BrightMagenta') (& $mkAttr 'BrightMagenta' 'Black') (& $mkAttr 'Black' 'BrightMagenta'))
+                    'Header' = (& $mkScheme (& $mkAttr 'Orange' 'Black')        (& $mkAttr 'Black' 'Orange')        (& $mkAttr 'Orange' 'Black')        (& $mkAttr 'Black' 'Orange'))
+                    'Normal' = $itemsScheme
+                }
                 $script:TuiSchemes = @{
+                    Frame  = $frameScheme
                     Panel  = $panelScheme
                     Base   = $baseScheme
                     Status = $statusScheme
                     Alert  = $alertScheme
+                    Rows   = $rowSchemes
                 }
                 $script:ApplyViewScheme = $setViewScheme
+
+                # Per-row status coloring inside TableView (green OK, red FAIL/DOWN, yellow WARN, magenta STALE, orange headers).
+                if ($useTableView -and $itemList.Style -and $itemList.Style.PSObject.Properties['RowColorGetter']) {
+                    try {
+                        $script:CurrentRowTones = @()
+                        $getterSb = {
+                            param($rowArgs)
+                            $ri = if ($null -ne $rowArgs -and $rowArgs.PSObject.Properties['RowIndex']) { [int]$rowArgs.RowIndex } else { -1 }
+                            if ($ri -ge 0 -and $ri -lt $script:CurrentRowTones.Count) {
+                                $tone = $script:CurrentRowTones[$ri]
+                                if ($script:TuiSchemes.Rows.ContainsKey($tone)) { return $script:TuiSchemes.Rows[$tone] }
+                            }
+                            return $script:TuiSchemes.Rows['Normal']
+                        }
+                        $propInfo = $itemList.Style.GetType().GetProperty('RowColorGetter')
+                        if ($propInfo -and $propInfo.CanWrite) {
+                            $itemList.Style.RowColorGetter = $getterSb -as $propInfo.PropertyType
+                        }
+                    } catch {
+                        $statusLabel.Text = "Row color error: $($_.Exception.Message)"
+                    }
+                }
 
                 & $setViewScheme $window $baseScheme
                 & $setViewScheme $bannerFrame $baseScheme
                 & $setViewScheme $bannerLabel $panelScheme
                 & $setViewScheme $bannerMeta $baseScheme
-                & $setViewScheme $navFrame $menuScheme
+                & $setViewScheme $navFrame $frameScheme
                 & $setViewScheme $navList $menuScheme
-                & $setViewScheme $topLeft $panelScheme
+                & $setViewScheme $topLeft $frameScheme
                 & $setViewScheme $topLeftText $panelScheme
-                & $setViewScheme $topRight $panelScheme
+                & $setViewScheme $topRight $frameScheme
                 & $setViewScheme $topRightText $panelScheme
-                & $setViewScheme $listBox $itemsScheme
+                & $setViewScheme $listBox $frameScheme
                 & $setViewScheme $itemList $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
@@ -1532,13 +1635,15 @@ function Start-PaladwinTui {
             ) -join "`n"
 
             if ($script:TuiSchemes -and $script:ApplyViewScheme) {
-                $leftScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
-                $rightScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $leftFrameScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
+                $leftTextScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $rightFrameScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
+                $rightTextScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
                 $metaScheme = if ($alerts.AnyDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Base }
-                & $script:ApplyViewScheme $topLeft $leftScheme
-                & $script:ApplyViewScheme $topLeftText $leftScheme
-                & $script:ApplyViewScheme $topRight $rightScheme
-                & $script:ApplyViewScheme $topRightText $rightScheme
+                & $script:ApplyViewScheme $topLeft $leftFrameScheme
+                & $script:ApplyViewScheme $topLeftText $leftTextScheme
+                & $script:ApplyViewScheme $topRight $rightFrameScheme
+                & $script:ApplyViewScheme $topRightText $rightTextScheme
                 & $script:ApplyViewScheme $bannerMeta $metaScheme
                 if ($alerts.AnyDown) {
                     $statusLabel.Text = "[ALERT] $($alerts.BannerText)"
@@ -1555,11 +1660,13 @@ function Start-PaladwinTui {
 
             $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
-            $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $itemList.SelectedItem -and $itemList.SelectedItem -ge 0) { [int]$itemList.SelectedItem } else { 0 }
+            $curItemIdx = if ($useTableView) { $itemList.SelectedRow } else { $itemList.SelectedItem }
+            $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $curItemIdx -and $curItemIdx -ge 0) { [int]$curItemIdx } else { 0 }
             $script:LastRenderedSection = $sec
             $listBox.Title = if ($sec -eq 'Tools') { 'Tools (Enter to install selected)' } else { $sec }
             $lines = @(Get-SectionLines -State $s -Section $sec | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine })
             if (-not $lines.Count) { $lines = @('(empty)') }
+            $script:CurrentRowTones = @($lines | ForEach-Object { Get-RowTone $_ })
             $script:ToolRowMap = @{}
             if ($sec -eq 'Tools') {
                 for ($li = 0; $li -lt $s.Tools.Count; $li++) {
@@ -1567,9 +1674,19 @@ function Start-PaladwinTui {
                     $script:ToolRowMap[$li + 1] = [string]$s.Tools[$li].Tool
                 }
             }
-            $itemList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$lines)
-            if ($lines.Count -gt 0) {
-                $itemList.SelectedItem = [Math]::Min($lines.Count - 1, $prevItemSel)
+            if ($useTableView) {
+                $dt = [System.Data.DataTable]::new()
+                $null = $dt.Columns.Add('Line', [string])
+                foreach ($ln in $lines) { $null = $dt.Rows.Add($ln) }
+                $itemList.Table = $dtSourceType::new($dt)
+                if ($lines.Count -gt 0) {
+                    $itemList.SelectedRow = [Math]::Min($lines.Count - 1, $prevItemSel)
+                }
+            } else {
+                $itemList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$lines)
+                if ($lines.Count -gt 0) {
+                    $itemList.SelectedItem = [Math]::Min($lines.Count - 1, $prevItemSel)
+                }
             }
         }
 
@@ -1717,8 +1834,9 @@ function Start-PaladwinTui {
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
                 if ($k -match '^(Enter|Return)$') {
                     $secIdx = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
-                    if ($sections[$secIdx] -eq 'Tools' -and $script:ToolRowMap -and $script:ToolRowMap.ContainsKey([int]$itemList.SelectedItem)) {
-                        $toolName = $script:ToolRowMap[[int]$itemList.SelectedItem]
+                    $selRow = if ($useTableView) { [int]$itemList.SelectedRow } else { [int]$itemList.SelectedItem }
+                    if ($sections[$secIdx] -eq 'Tools' -and $script:ToolRowMap -and $script:ToolRowMap.ContainsKey($selRow)) {
+                        $toolName = $script:ToolRowMap[$selRow]
                         $confirmed = $true
                         try {
                             $mbType = 'Terminal.Gui.Views.MessageBox' -as [type]
@@ -1750,8 +1868,9 @@ function Start-PaladwinTui {
                 if ($k -match '^(Esc|Escape)$|CursorLeft|LeftArrow|^Left$') {
                     $null = $navList.SetFocus(); & $markHandled $key
                 } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
-                    $lastIdx = if ($itemList.Source) { $itemList.Source.Count - 1 } else { -1 }
-                    if ($lastIdx -ge 0 -and $itemList.SelectedItem -ge $lastIdx) {
+                    $lastIdx = if ($useTableView) { if ($itemList.Table) { $itemList.Table.Rows - 1 } else { -1 } } elseif ($itemList.Source) { $itemList.Source.Count - 1 } else { -1 }
+                    $curIdx = if ($useTableView) { [int]$itemList.SelectedRow } else { [int]$itemList.SelectedItem }
+                    if ($lastIdx -ge 0 -and $curIdx -ge $lastIdx) {
                         $null = $btnRefresh.SetFocus(); & $markHandled $key
                     }
                 }
