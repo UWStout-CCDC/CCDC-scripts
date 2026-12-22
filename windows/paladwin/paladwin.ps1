@@ -16,11 +16,12 @@ Sections (in order):
   4. WinRM             - WinRM config, listeners, status, firewall rules, and backups
   5. Accounts & Groups - AD users, privileged groups, and cleanup preview
   6. Hardening         - Service hardening, Defender status/exclusions, and security policy
-  7. Scrape & Tools    - Run scraping tests, persistence findings, tools, fallback scripts
-  8. Firewall          - Profiles, scope/block conflicts, rule table, and .wfw backups
-  9. Net & Queries     - Network config, ports/connections, AD/DNS query & event monitoring
- 10. Logs & Audit      - AuditPol compliance, DNS/Event log state, and Activity Log
- 11. Backups & Actions - Unified backups across AD/DNS/WinRM/FW + recent action log
+  7. Scraper           - Run scraping tests and review persistence findings
+  8. Tools             - Tool install status, interactive installs, and fallback scripts
+  9. Firewall          - Profiles, scope/block conflicts, rule table, and .wfw backups
+ 10. Net & Queries     - Network config, ports/connections, AD/DNS query & event monitoring
+ 11. Logs & Audit      - AuditPol compliance, DNS/Event log state, and Activity Log
+ 12. Backups & Actions - Unified backups across AD/DNS/WinRM/FW + recent action log
 #>
 [CmdletBinding()]
 param(
@@ -104,7 +105,7 @@ function Read-PaladwinSessionContext {
     } elseif ($SavedConfig -and $SavedConfig.WebProbeUrl) {
         $SavedConfig.WebProbeUrl
     } else {
-        ''
+        'https://one.one.one.one/'
     }
 
     $needsEdit = $false
@@ -329,9 +330,46 @@ function Get-PaladwinState {
 
 function Update-PaladwinStateMonitorOnly {
     param($State, $MonitorState)
-    if ($State -and $MonitorState) {
-        $State.MonitorRows = @(Get-MonitorRows -State $MonitorState)
-        $State.MonitorActivity = @($MonitorState.Activity)
+    if (-not ($State -and $MonitorState)) { return }
+    $State.MonitorRows = @(Get-MonitorRows -State $MonitorState)
+    $State.MonitorActivity = @($MonitorState.Activity)
+
+    # Overlay live Services collector snapshots onto AD, DNS, WinRM, and Hardening views
+    # so stopping/starting a service reflects automatically without a full inventory reload.
+    $svcLive = @{}
+    foreach ($r in @($State.MonitorRows | Where-Object { $_.Section -eq 'Services' -and $_.Key -like 'svc/*' })) {
+        if ($r.Summary -match '^([A-Za-z]+)\s*\(([^)]+)\)') {
+            $svcLive[$r.Name] = @{ Status = $Matches[1]; StartType = $Matches[2] }
+        }
+    }
+    if (-not $svcLive.Count) { return }
+    if ($State.AdInfo -and $State.AdInfo.Services) {
+        foreach ($s in @($State.AdInfo.Services)) {
+            if ($svcLive.ContainsKey($s.Name)) {
+                $s.Status = $svcLive[$s.Name].Status
+                $s.StartType = $svcLive[$s.Name].StartType
+            }
+        }
+    }
+    if ($State.Dns -and $State.Dns.Services) {
+        foreach ($s in @($State.Dns.Services)) {
+            if ($svcLive.ContainsKey($s.Name)) {
+                $s.Status = $svcLive[$s.Name].Status
+                $s.StartType = $svcLive[$s.Name].StartType
+            }
+        }
+    }
+    if ($State.Services) {
+        foreach ($s in @($State.Services)) {
+            if ($svcLive.ContainsKey($s.Name)) {
+                $s.Status = $svcLive[$s.Name].Status
+                $s.StartType = $svcLive[$s.Name].StartType
+            }
+        }
+    }
+    if ($State.WinRm -and $svcLive.ContainsKey('WinRM')) {
+        $State.WinRm.ServiceStatus = $svcLive['WinRM'].Status
+        $State.WinRm.ServiceStartType = $svcLive['WinRM'].StartType
     }
 }
 
@@ -494,12 +532,27 @@ function Get-SectionAlertBadges {
         'Hardening'         = $hardWarn
         'Firewall'          = $fwWarn
         'Logs & Audit'      = $logGap
-        'Scrape & Tools'    = @($State.Scraper | Where-Object { $_.Severity -in @('HIGH', 'WARN') }).Count
+        'Scraper'           = @($State.Scraper | Where-Object { $_.Severity -in @('HIGH', 'WARN') }).Count
     }
 }
 
-$script:SectionNames = @('Home', 'AD', 'DNS', 'WinRM', 'Accounts & Groups', 'Hardening', 'Scrape & Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
-$script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:WinRM', '5:Accts', '6:Hard', '7:Scrp', '8:FW', '9:Net', '0:Logs', '-:Bkup')
+$script:SectionNames = @('Home', 'AD', 'DNS', 'WinRM', 'Accounts & Groups', 'Hardening', 'Scraper', 'Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
+$script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:WinRM', '5:Accts', '6:Hard', '7:Scrp', '8:Tools', '9:FW', '0:Net', '-:Logs', '=:Bkup')
+
+function Invoke-PaladwinToolInstall {
+    param([Parameter(Mandatory = $true)][string]$ToolName)
+    $dlDir = $script:Workspace.DownloadsDirectory
+    $baseDir = $script:Workspace.BaseDirectory
+    $actFile = $script:Workspace.ActionsFile
+    switch ($ToolName) {
+        'Sysinternals'                    { return (Install-SysinternalsSuite -InstallDir $baseDir -DownloadsDir $dlDir -ActionsFile $actFile) }
+        'Npcap'                           { return (Install-CompetitionPackageDirect -Package 'Npcap' -DownloadsDir $dlDir -ActionsFile $actFile) }
+        'Mozilla.Firefox'                 { return (Install-CompetitionPackageDirect -Package 'Firefox' -DownloadsDir $dlDir -ActionsFile $actFile) }
+        '7zip.7zip'                       { return (Install-CompetitionPackageDirect -Package '7Zip' -DownloadsDir $dlDir -ActionsFile $actFile) }
+        'BiniSoft.WindowsFirewallControl' { return (Install-CompetitionPackageDirect -Package 'WindowsFirewallControl' -DownloadsDir $dlDir -ActionsFile $actFile) }
+        default                           { return (Invoke-FullShedInstallsScript -PaladwinRoot $script:PaladwinRoot) }
+    }
+}
 
 function Get-SectionLines {
     param([object]$State, [string]$Section)
@@ -564,7 +617,7 @@ function Get-SectionLines {
                 @(if ($d.Logging) { "Logging    : Level=$($d.Logging.EventLogLevel) Queries=$($d.Logging.Queries) Analytical=$($d.Logging.AnalyticalLogEnabled)" } else { 'Logging    : Unavailable' }) +
                 @('', '--- AD Locator & DNS Probes ---') +
                 @($State.DnsProbes | ForEach-Object { "  [$(if($_.Passed){'PASS'}else{'FAIL'})] $($_.Check) -> $($_.Details)" }) +
-                @('', '--- DNS Backups ([D] Backup | [Z] Restore) ---') +
+                @('', '--- DNS Backups (F6 / [D] Backup | [Z] Restore) ---') +
                 @(if ($dnsBackups.Count) { $dnsBackups | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No DNS backups saved yet.' })
             }
         }
@@ -671,16 +724,23 @@ function Get-SectionLines {
                 '--- WinRM Backups ([B] Backup) ---'
             ) + @(if ($winrmBackups.Count) { $winrmBackups | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No WinRM backups saved yet.' })
         }
-        'Scrape & Tools' {
-            @('--- Scraping Findings ([S] Run Hotspot Scan) ---') +
-            @($State.Scraper | ForEach-Object {
-                "  [{0,-6}] [{1,-21}] {2} | {3}" -f $_.Severity, $_.Category, $_.Name, $_.Path
-            }) + @(
-                ''
-                '--- Competition Tools ---'
-            ) + @($State.Tools | ForEach-Object {
+        'Scraper' {
+            @('--- Scraping Findings (F7 / [S] Run Hotspot Scan) ---') +
+            @(if (@($State.Scraper).Count) {
+                $State.Scraper | ForEach-Object {
+                    "  [{0,-6}] [{1,-21}] {2} | {3}" -f $_.Severity, $_.Category, $_.Name, $_.Path
+                }
+            } else {
+                '  No findings collected yet.'
+            })
+        }
+        'Tools' {
+            @('--- Competition Tools (Select tool + Enter / [I] to install) ---') +
+            @($State.Tools | ForEach-Object {
                 "  [$(if($_.Installed){'OK     '}else{'MISSING'})] $($_.Tool.PadRight(32)) ($($_.Method)) - $($_.Details)"
             }) + @(
+                ''
+                '  Note: WinGet and Malwarebytes launch the full shed-installs.ps1 helper.'
                 ''
                 '--- Fallback Scripts (shed-scripts) ---'
             ) + @($State.Fallbacks | ForEach-Object {
@@ -721,8 +781,8 @@ function Get-SectionLines {
             $apOk = @($State.AuditPolicy | Where-Object Compliant).Count
             $evLogs = @($State.Scraper | Where-Object Category -EQ 'EventLogConfiguration')
             @(
-                "AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) ([A] Fix AuditPol & PS Logging)"
-                "DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) ([L] Enable)" } else { 'Unavailable / Not installed' })"
+                "AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) (F8 / [A] Fix AuditPol & PS Logging)"
+                "DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) (F9 / [L] Enable)" } else { 'Unavailable / Not installed' })"
                 ''
                 '--- Audit Policy Subcategories ---'
             ) + @($State.AuditPolicy | ForEach-Object {
@@ -811,7 +871,7 @@ function Start-PaladwinConsoleFallback {
             $currMonSig = & $getMonSig $state
             if ($currMonSig -cne $lastMonSig) {
                 $lastMonSig = $currMonSig
-                if ($idx -in @(0, 8, 9)) { $dirty = $true }
+                if ($idx -in @(0, 1, 2, 3, 5, 9, 10)) { $dirty = $true }
             }
         }
 
@@ -860,7 +920,7 @@ function Start-PaladwinConsoleFallback {
 
                 $fv = $state.FirewallView
                 $apOk = @($state.AuditPolicy | Where-Object Compliant).Count
-                $boxFw = New-BoxLines '8:FW | 9:Net | 0:Logs | -:Bkup' @(
+                $boxFw = New-BoxLines '9:FW | 0:Net | -:Logs | =:Bkup' @(
                     "FW    : $(@($fv.Profiles | Where-Object Enabled).Count)/$($fv.Profiles.Count) On | $($fv.ScopeConflicts.Count) conf | $($fv.ScoredBlocks.Count) blk"
                     "Net   : $($state.HostProfile.ListeningPorts.Count) listen | $($state.HostProfile.ConnectionsCount) est. | Hosts=$($state.HostsOverrides.Count)"
                     "Audit : $apOk/$($state.AuditPolicy.Count) AuditPol compliant"
@@ -892,7 +952,7 @@ function Start-PaladwinConsoleFallback {
             }
 
             Write-Host (Format-BoxText "Status: $statusNote" $w) -ForegroundColor Green
-            Write-Host (Format-BoxText 'Keys: [1-9,0,-]/Tab View | [j/k/Arrows] Scroll | [R] Refresh | [D/Z] DNS Bkup/Res | [B] WinRM Bkup | [F] FW Res | [S] Scrape | [A] AuditPol | [L] DNS Log | [E] Export | [Q] Quit' $w) -ForegroundColor Cyan
+            Write-Host (Format-BoxText 'Keys: [1-9,0,-,=]/Tab View | [j/k/Arrows] Scroll | [I] Install Tool | [R] Refresh | [D/Z] DNS Bkup/Res | [B] WinRM Bkup | [F] FW Res | [S] Scrape | [A] AuditPol | [L] DNS Log | [E] Export | [Q] Quit' $w) -ForegroundColor Cyan
         }
 
         if (-not [Console]::KeyAvailable) {
@@ -922,6 +982,28 @@ function Start-PaladwinConsoleFallback {
             '9' { $idx = 8; $scroll = 0 }
             '0' { $idx = 9; $scroll = 0 }
             '-' { $idx = 10; $scroll = 0 }
+            '=' { $idx = 11; $scroll = 0 }
+            { $_ -in 'i', 'I' } {
+                $toolChoices = @($state.Tools)
+                if ($toolChoices.Count) {
+                    Write-Host "`nSelect tool to install:" -ForegroundColor Cyan
+                    for ($ti = 0; $ti -lt $toolChoices.Count; $ti++) {
+                        $mark = if ($toolChoices[$ti].Installed) { 'OK' } else { 'MISSING' }
+                        Write-Host ("  [{0}] {1} ({2})" -f ($ti + 1), $toolChoices[$ti].Tool, $mark)
+                    }
+                    $pick = (Read-Host 'Enter number (blank cancels)').Trim()
+                    $pickNum = 0
+                    if ([int]::TryParse($pick, [ref]$pickNum) -and $pickNum -ge 1 -and $pickNum -le $toolChoices.Count) {
+                        $selTool = $toolChoices[$pickNum - 1].Tool
+                        try {
+                            Write-Host "Installing $selTool..." -ForegroundColor Yellow
+                            $res = Invoke-PaladwinToolInstall -ToolName $selTool
+                            $state.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
+                            $statusNote = "Installed/ran $selTool."
+                        } catch { $statusNote = "Install $selTool failed: $($_.Exception.Message)" }
+                    } else { $statusNote = 'Tool install cancelled.' }
+                }
+            }
             { $_ -in 'r', 'R' } {
                 Write-Host 'Refreshing full host inventory...' -ForegroundColor Yellow
                 Update-MonitorState -State $MonitorState
@@ -1198,19 +1280,23 @@ function Start-PaladwinTui {
                     }
                 }
 
-                $baseScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'Cyan') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightCyan')
+                $baseScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightYellow')
+                $menuScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'Black' 'Cyan') (& $mkAttr 'Black' 'BrightYellow')
+                $itemsScheme = & $mkScheme (& $mkAttr 'White' 'Black') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'Black' 'BrightCyan')
                 $panelScheme = & $mkScheme (& $mkAttr 'BrightCyan' 'Black') (& $mkAttr 'White' 'Blue') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Blue')
-                $statusScheme = & $mkScheme (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black') (& $mkAttr 'BrightGreen' 'Black')
-                $btnScheme = & $mkScheme (& $mkAttr 'BrightYellow' 'DarkGray') (& $mkAttr 'Black' 'BrightCyan') (& $mkAttr 'White' 'DarkGray') (& $mkAttr 'Black' 'BrightCyan')
-                $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'White' 'BrightRed')
+                $statusScheme = & $mkScheme (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'BrightYellow' 'Black')
+                $btnScheme = & $mkScheme (& $mkAttr 'White' 'Blue') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Blue') (& $mkAttr 'Black' 'BrightYellow')
+                $quitScheme = & $mkScheme (& $mkAttr 'White' 'Red') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Red') (& $mkAttr 'Black' 'BrightYellow')
 
                 & $setViewScheme $window $baseScheme
-                & $setViewScheme $navFrame $baseScheme
+                & $setViewScheme $navFrame $menuScheme
+                & $setViewScheme $navList $menuScheme
                 & $setViewScheme $topLeft $panelScheme
                 & $setViewScheme $topLeftText $panelScheme
                 & $setViewScheme $topRight $panelScheme
                 & $setViewScheme $topRightText $panelScheme
-                & $setViewScheme $listBox $baseScheme
+                & $setViewScheme $listBox $itemsScheme
+                & $setViewScheme $itemList $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
@@ -1253,10 +1339,22 @@ function Start-PaladwinTui {
 
             $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
-            $listBox.Title = $sec
+            $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $itemList.SelectedItem -and $itemList.SelectedItem -ge 0) { [int]$itemList.SelectedItem } else { 0 }
+            $script:LastRenderedSection = $sec
+            $listBox.Title = if ($sec -eq 'Tools') { 'Tools (Enter to install selected)' } else { $sec }
             $lines = @(Get-SectionLines -State $s -Section $sec | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine })
             if (-not $lines.Count) { $lines = @('(empty)') }
+            $script:ToolRowMap = @{}
+            if ($sec -eq 'Tools') {
+                for ($li = 0; $li -lt $s.Tools.Count; $li++) {
+                    # Row 0 is the section header line; tool rows start at index 1.
+                    $script:ToolRowMap[$li + 1] = [string]$s.Tools[$li].Tool
+                }
+            }
             $itemList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$lines)
+            if ($lines.Count -gt 0) {
+                $itemList.SelectedItem = [Math]::Min($lines.Count - 1, $prevItemSel)
+            }
         }
 
         $navList.SelectedItem = 0
@@ -1316,11 +1414,12 @@ function Start-PaladwinTui {
         }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
-        # Keyboard-only directional navigation attached directly to each focusable view:
+        # Keyboard-only navigation + non-conflicting F-key hotkeys (so ListView letter type-ahead never blocks actions):
+        # - F5 Refresh | F6 DNS Backup | F7 Hotspot Scrape | F8 AuditPol | F9 DNS Logging
+        # - Enter on a Tools row -> install selected tool
         # - RightArrow on Sections -> Items; LeftArrow on Items -> Sections
         # - DownArrow at bottom of Sections/Items -> Bottom button bar (Refresh)
-        # - UpArrow on any bottom button -> Items
-        # - LeftArrow/RightArrow moves across bottom buttons
+        # - UpArrow on any bottom button -> Items; LeftArrow/RightArrow wraps across bottom buttons
         # - Esc from anywhere -> Sections
         try {
             $buttons = @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
@@ -1332,10 +1431,60 @@ function Start-PaladwinTui {
                 param($KeyObj)
                 if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['Handled']) { $KeyObj.Handled = $true }
             }
+            $handleGlobalFKey = {
+                param([string]$KName)
+                switch -Regex ($KName) {
+                    '^F5$' {
+                        $statusLabel.Text = 'Refreshing full inventory...'
+                        Update-MonitorState -State $MonitorState
+                        $script:CurrentState = Get-PaladwinState -SessionContext $SessionContext -MonitorState $MonitorState
+                        & $updateNavBadges; & $renderView
+                        $statusLabel.Text = "Refreshed at $($script:CurrentState.CollectedUtc)"
+                        return $true
+                    }
+                    '^F6$' {
+                        try {
+                            $res = Backup-DnsConfiguration -BackupRoot $script:Workspace.BackupsDirectory
+                            $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = "DNS backup saved: $($res.Directory)"
+                        } catch { $statusLabel.Text = "DNS backup failed: $($_.Exception.Message)" }
+                        return $true
+                    }
+                    '^F7$' {
+                        try {
+                            $statusLabel.Text = 'Running Hotspot scraper scan...'
+                            $res = Invoke-ScraperCollection -ScanScope Hotspots -ReportDirectory (Join-Path $script:Workspace.LogsDirectory ("scrape-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+                            $script:CurrentState.Scraper = @($res.Findings)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = "Scraper finished: $($res.Findings.Count) findings."
+                        } catch { $statusLabel.Text = "Scraper failed: $($_.Exception.Message)" }
+                        return $true
+                    }
+                    '^F8$' {
+                        try {
+                            $null = Set-AuditPolicyBaseline -ActionsFile $script:Workspace.ActionsFile
+                            $script:CurrentState.AuditPolicy = @(Get-AuditPolicyStatus)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = 'AuditPol and PowerShell logging enabled.'
+                        } catch { $statusLabel.Text = "AuditPol failed: $($_.Exception.Message)" }
+                        return $true
+                    }
+                    '^F9$' {
+                        try {
+                            $res = Set-DnsLoggingBaseline -LogDirectory (Join-Path $script:Workspace.LogsDirectory 'dns-debug') -ActionsFile $script:Workspace.ActionsFile
+                            $statusLabel.Text = "DNS logging active: $($res.LogFilePath)"
+                        } catch { $statusLabel.Text = "DNS logging failed: $($_.Exception.Message)" }
+                        return $true
+                    }
+                }
+                return $false
+            }
 
             $null = & $bindEvent $navList @('KeyDown') {
                 param($sender, $key)
                 $k = & $getKeyName $key
+                if (& $handleGlobalFKey $k) { & $markHandled $key; return }
                 if ($k -match 'CursorRight|RightArrow|^Right$') {
                     $null = $itemList.SetFocus(); & $markHandled $key
                 } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
@@ -1349,6 +1498,39 @@ function Start-PaladwinTui {
             $null = & $bindEvent $itemList @('KeyDown') {
                 param($sender, $key)
                 $k = & $getKeyName $key
+                if (& $handleGlobalFKey $k) { & $markHandled $key; return }
+                if ($k -match '^(Enter|Return)$') {
+                    $secIdx = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
+                    if ($sections[$secIdx] -eq 'Tools' -and $script:ToolRowMap -and $script:ToolRowMap.ContainsKey([int]$itemList.SelectedItem)) {
+                        $toolName = $script:ToolRowMap[[int]$itemList.SelectedItem]
+                        $confirmed = $true
+                        try {
+                            $mbType = 'Terminal.Gui.Views.MessageBox' -as [type]
+                            if ($mbType) {
+                                $ans = try {
+                                    $mbType::Query($app, 'Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel'))
+                                } catch {
+                                    $mbType::Query('Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel'))
+                                }
+                                $confirmed = ($null -ne $ans -and [int]$ans -eq 0)
+                            }
+                        } catch {
+                            $confirmed = $false
+                            $statusLabel.Text = "Confirm dialog failed: $($_.Exception.Message)"
+                        }
+                        if ($confirmed) {
+                            try {
+                                $statusLabel.Text = "Installing $toolName..."
+                                $res = Invoke-PaladwinToolInstall -ToolName $toolName
+                                $script:CurrentState.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
+                                & $updateNavBadges; & $renderView
+                                $statusLabel.Text = "Install finished: $toolName"
+                            } catch { $statusLabel.Text = "Install $toolName failed: $($_.Exception.Message)" }
+                        }
+                        & $markHandled $key
+                        return
+                    }
+                }
                 if ($k -match '^(Esc|Escape)$|CursorLeft|LeftArrow|^Left$') {
                     $null = $navList.SetFocus(); & $markHandled $key
                 } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
@@ -1365,6 +1547,7 @@ function Start-PaladwinTui {
                 $null = & $bindEvent $btnRef @('KeyDown') {
                     param($sender, $key)
                     $k = & $getKeyName $key
+                    if (& $handleGlobalFKey $k) { & $markHandled $key; return }
                     if ($k -match '^(Esc|Escape)$') {
                         $null = $navList.SetFocus(); & $markHandled $key
                     } elseif ($k -match 'CursorUp|UpArrow|^Up$') {
@@ -1389,11 +1572,36 @@ function Start-PaladwinTui {
         & $renderView
         $null = $window.Add($navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
 
-        # Poll console dimensions every 300 ms on the UI thread so resizing works even when Windows conhost drops resize events.
+        $script:LastRenderedSection = ''
+        $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
+        $getTuiMonSig = {
+            param($s)
+            $rSig = ($s.MonitorRows | ForEach-Object { "$($_.Key)=$($_.Status):$($_.Summary)" }) -join '|'
+            $aSig = ($s.MonitorActivity | Select-Object -First 5 | ForEach-Object { "$($_.Time)$($_.Severity)$($_.Summary)" }) -join '|'
+            "$($s.MonitorActivity.Count)#$rSig#$aSig"
+        }
+        $script:LastTuiMonSig = & $getTuiMonSig $script:CurrentState
+
+        # Single 300 ms UI timer handles:
+        # 1) Live console window resizing (even when Windows conhost drops resize events)
+        # 2) Non-blocking background monitor polling every 2s (redraws only when rows/activity actually change)
         try {
             if ($app.PSObject.Methods['AddTimeout']) {
                 $resizeTimerToken = $app.AddTimeout([TimeSpan]::FromMilliseconds(300), [Func[bool]] {
                     & $syncScreenSize
+                    if (([DateTimeOffset]::UtcNow - $script:LastTuiMonPoll).TotalMilliseconds -ge 2000) {
+                        $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
+                        try {
+                            Update-MonitorState -State $MonitorState
+                            Update-PaladwinStateMonitorOnly -State $script:CurrentState -MonitorState $MonitorState
+                            $currSig = & $getTuiMonSig $script:CurrentState
+                            if ($currSig -cne $script:LastTuiMonSig) {
+                                $script:LastTuiMonSig = $currSig
+                                & $updateNavBadges
+                                & $renderView
+                            }
+                        } catch {}
+                    }
                     return $true
                 })
             }

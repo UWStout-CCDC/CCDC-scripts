@@ -3,7 +3,7 @@
 Set-StrictMode -Version Latest
 
 function Get-ToolInstallStatus {
-    param([string]$InstallDir = 'C:\Tools')
+    param([string]$InstallDir = 'C:\paladwin')
 
     $sysDir = Join-Path $InstallDir 'Sysinternals'
     $sysReady = (Test-Path -LiteralPath (Join-Path $sysDir 'procexp64.exe')) -or (Test-Path -LiteralPath (Join-Path $sysDir 'Autoruns.exe'))
@@ -80,8 +80,8 @@ function Invoke-ToolTransfer {
 
 function Install-SysinternalsSuite {
     param(
-        [string]$InstallDir = 'C:\Tools',
-        [string]$DownloadsDir = 'C:\Tools\downloads',
+        [string]$InstallDir = 'C:\paladwin',
+        [string]$DownloadsDir = 'C:\paladwin\downloads',
         [string]$ActionsFile
     )
     if (-not (Test-PaladwinElevated)) { throw 'Installing Sysinternals requires Administrator.' }
@@ -100,7 +100,7 @@ function Install-SysinternalsSuite {
 function Install-CompetitionPackageDirect {
     param(
         [Parameter(Mandatory = $true)][ValidateSet('Firefox', '7Zip', 'WindowsFirewallControl', 'Npcap')][string]$Package,
-        [string]$DownloadsDir = 'C:\Tools\downloads',
+        [string]$DownloadsDir = 'C:\paladwin\downloads',
         [string]$ActionsFile
     )
     if (-not (Test-PaladwinElevated)) { throw "Installing $Package requires Administrator." }

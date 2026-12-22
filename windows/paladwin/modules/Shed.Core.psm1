@@ -124,7 +124,7 @@ function Get-PaladwinWorkspace {
     $base = if ($RootDirectory) {
         $RootDirectory
     } elseif (Test-PaladwinWindows) {
-        Join-Path $env:SystemDrive 'Tools'
+        Join-Path $env:SystemDrive 'paladwin'
     } else {
         Join-Path ([IO.Path]::GetTempPath()) 'paladwin-work'
     }

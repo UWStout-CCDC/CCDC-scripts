@@ -492,7 +492,7 @@ function Set-DnsLoggingBaseline {
     param([string]$LogDirectory, [string]$ActionsFile)
     if (-not (Test-PaladwinElevated)) { throw 'Enabling DNS logging requires Administrator.' }
     Import-Module DnsServer -ErrorAction Stop
-    $dir = if ($LogDirectory) { Initialize-PaladwinDirectory $LogDirectory -Private } else { Initialize-PaladwinDirectory "$env:SystemDrive\Tools\logs\dns-debug" -Private }
+    $dir = if ($LogDirectory) { Initialize-PaladwinDirectory $LogDirectory -Private } else { Initialize-PaladwinDirectory "$env:SystemDrive\paladwin\logs\dns-debug" -Private }
     $logFile = Join-Path $dir 'dns-debug.log'
     # Note: Set-DnsServerDiagnostics -MaxMBFileSize expects bytes (104857600 = 100 MiB) despite its parameter name.
     Set-DnsServerDiagnostics -ComputerName localhost -All $true -EnableLoggingToFile $true -SaveLogsToPersistentStorage $true -LogFilePath $logFile -MaxMBFileSize 104857600 -ErrorAction Stop

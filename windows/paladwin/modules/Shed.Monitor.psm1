@@ -60,7 +60,7 @@ function New-MonitorState {
         [ValidateRange(1, 2)][int]$MaxWorkers = 2
     )
     $collectors = @(
-        @{ Name = 'Services';      IntervalSeconds = 10; StaleSeconds = 35;  TimeoutSeconds = 10 },
+        @{ Name = 'Services';      IntervalSeconds = 5;  StaleSeconds = 20;  TimeoutSeconds = 10 },
         @{ Name = 'Network';       IntervalSeconds = 15; StaleSeconds = 60;  TimeoutSeconds = 12 },
         @{ Name = 'Connections';   IntervalSeconds = 15; StaleSeconds = 60;  TimeoutSeconds = 12 },
         @{ Name = 'Events';        IntervalSeconds = 15; StaleSeconds = 60;  TimeoutSeconds = 15 },

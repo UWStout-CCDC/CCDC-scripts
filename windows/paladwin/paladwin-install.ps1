@@ -6,10 +6,10 @@
 Bootstrap PowerShell 7.6+, PSTui, Paladwin modules, and fallback shed-scripts.
 .DESCRIPTION
 Runs elevated in Windows PowerShell 5.1 (or PowerShell 7+).
-Prepares ACL-protected C:\Tools directories, ensures PowerShell 7.6+ is
+Prepares ACL-protected C:\paladwin directories, ensures PowerShell 7.6+ is
 available (x64 MSI primary, portable x64 .zip fallback), downloads Paladwin,
 its modules, and the standalone fallback shed-scripts directly from GitHub,
-saves pinned PSTui 1.0.0 locally for offline use, and writes C:\Tools\paladwin.cmd.
+saves pinned PSTui 1.0.0 locally for offline use, and writes C:\paladwin\paladwin.cmd.
 
 NOTE
   shed-recovery.ps1 is intentionally excluded.
@@ -25,7 +25,7 @@ param(
     [switch]$Branch
 )
 
-$InstallDir = 'C:\Tools'
+$InstallDir = 'C:\paladwin'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -434,7 +434,7 @@ function Initialize-PowerShell7 {
         Write-Log 'PowerShell 7 MSI download failed; trying portable ZIP fallback.' 'WARN'
     }
 
-    # Backup / Fallback: official portable x64 ZIP extracted to C:\Tools\pwsh
+    # Backup / Fallback: official portable x64 ZIP extracted to C:\paladwin\pwsh
     $portable = Install-PortablePowerShell7 -DownloadsDir $DownloadsDir -InstallDir $InstallDir
     Write-Log "PowerShell 7 installed via portable ZIP fallback: $portable" 'SUCCESS'
     return $portable
@@ -604,7 +604,7 @@ Write-Host $splash -ForegroundColor Red -BackgroundColor Black
 
 $LogsDir = Join-Path $InstallDir 'logs'
 $DownloadsDir = Join-Path $InstallDir 'downloads'
-$PaladwinDir = Join-Path $InstallDir 'paladwin'
+$PaladwinDir = $InstallDir
 $DepsDir = Join-Path $PaladwinDir 'deps'
 $script:PortablePwshDirectory = Join-Path $InstallDir 'pwsh'
 $script:RejectedPwshDirectories = @()
@@ -619,7 +619,6 @@ if ((Test-Path -LiteralPath $script:PortablePwshDirectory) -and
 Initialize-Directory $InstallDir
 Initialize-Directory $LogsDir -Private
 Initialize-Directory $DownloadsDir -Private
-Initialize-Directory $PaladwinDir
 Initialize-Directory (Join-Path $PaladwinDir 'modules')
 Initialize-Directory $DepsDir
 Initialize-Directory (Join-Path $PaladwinDir 'shed-scripts')

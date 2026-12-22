@@ -81,7 +81,7 @@ function Invoke-ScraperCollection {
     $references = [Collections.Generic.List[string]]::new()
     $taskTargets = @{}; $registryTargets = @{}
     $depsComplete = $true
-    $toolsDir = Join-Path $env:SystemDrive 'Tools'
+    $toolsDir = Join-Path $env:SystemDrive 'paladwin'
     $protectedRoots = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, $toolsDir) + @($env:PSModulePath -split ';') | Where-Object { $_ }
 
     $addFinding = {
