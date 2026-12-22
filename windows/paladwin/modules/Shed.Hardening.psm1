@@ -632,7 +632,9 @@ function Get-WinRmConfiguration {
         ForEach-Object {
             $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $_ -ErrorAction SilentlyContinue
             $af = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $_ -ErrorAction SilentlyContinue
-            [PSCustomObject]@{ Name = $_.DisplayName; Enabled = [string]$_.Enabled; Action = [string]$_.Action; LocalPort = ($pf.LocalPort -join ','); RemoteAddress = ($af.RemoteAddress -join ',') }
+            $lp = if ($pf -and $pf.PSObject.Properties['LocalPort']) { $pf.LocalPort -join ',' } else { '' }
+            $ra = if ($af -and $af.PSObject.Properties['RemoteAddress']) { $af.RemoteAddress -join ',' } else { '' }
+            [PSCustomObject]@{ Name = $_.DisplayName; Enabled = [string]$_.Enabled; Action = [string]$_.Action; LocalPort = $lp; RemoteAddress = $ra }
         })
     [PSCustomObject]@{ ServiceStatus = $svcStatus; ServiceStartType = $svcStart; AllowUnencrypted = $allowUnenc; ServiceBasicAuth = $svcBasic; ClientBasicAuth = $cliBasic; CbtHardeningLevel = $cbt; Listeners = $listeners; FirewallRules = $fwRules; Error = $errText }
 }
@@ -998,14 +1000,18 @@ function Set-AdministratorPasswordBaseline {
 function Get-EffectiveSecuritySettings {
     param([Parameter(Mandatory = $true)][string]$ReportDirectory)
     $path = Join-Path $ReportDirectory "security-policy-$([guid]::NewGuid().ToString('N')).inf"
-    & "$env:SystemRoot\System32\secedit.exe" /export /mergedpolicy /cfg $path /areas SECURITYPOLICY /log "$path.log" /quiet 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "secedit export failed (exit $LASTEXITCODE)." }
-    $values = @{}; $section = ''
-    foreach ($line in @(Get-Content -LiteralPath $path -ErrorAction Stop)) {
-        if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1] }
-        elseif ($line -match '^\s*([^;=]+?)\s*=\s*(.*?)\s*$') { $values["$section/$($Matches[1])"] = $Matches[2] }
+    try {
+        & "$env:SystemRoot\System32\secedit.exe" /export /mergedpolicy /cfg $path /areas SECURITYPOLICY /log "$path.log" /quiet 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "secedit export failed (exit $LASTEXITCODE)." }
+        $values = @{}; $section = ''
+        foreach ($line in @(Get-Content -LiteralPath $path -ErrorAction Stop)) {
+            if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1] }
+            elseif ($line -match '^\s*([^;=]+?)\s*=\s*(.*?)\s*$') { $values["$section/$($Matches[1])"] = $Matches[2] }
+        }
+        return $values
+    } finally {
+        Remove-Item -LiteralPath $path, "$path.log" -Force -ErrorAction SilentlyContinue
     }
-    return $values
 }
 
 function Get-KrbtgtRotationStatus {
@@ -1167,7 +1173,10 @@ function Get-AuditPolicyStatus {
     $parsed = @($raw | Where-Object { $_ -and $_ -match ',' } | ConvertFrom-Csv)
     $bySub = @{}
     foreach ($row in $parsed) {
-        if ($row.Subcategory) { $bySub[$row.Subcategory.Trim()] = $row.'Inclusion Setting'.Trim() }
+        if ($row.PSObject.Properties['Subcategory'] -and $row.Subcategory -and
+            $row.PSObject.Properties['Inclusion Setting'] -and $null -ne $row.'Inclusion Setting') {
+            $bySub[$row.Subcategory.Trim()] = ([string]$row.'Inclusion Setting').Trim()
+        }
     }
     foreach ($req in (Get-AuditPolicyRequirements)) {
         $setting = if ($bySub.ContainsKey($req.Subcategory)) { $bySub[$req.Subcategory] } else { 'Unknown' }

@@ -153,7 +153,11 @@ function Invoke-ScraperCollection {
 
     try {
         foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
-            $acts = @($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() })
+            $acts = @($t.Actions | ForEach-Object {
+                $exec = if ($_.PSObject.Properties['Execute']) { [string]$_.Execute } else { '' }
+                $arg = if ($_.PSObject.Properties['Arguments']) { [string]$_.Arguments } else { '' }
+                "$exec $arg".Trim()
+            })
             foreach ($a in $acts) { if ($a) { $references.Add($a) } }
             $sev = if (($acts -join ' ') -match $historyPattern -or $t.TaskPath -notlike '\Microsoft\*') { 'REVIEW' } else { 'INFO' }
             $f = & $addFinding 'ScheduledTask' $t.TaskName "$($t.TaskPath)$($t.TaskName)" "State: $($t.State); Principal: $($t.Principal.UserId); Actions: $($acts -join ' | ')" $sev
@@ -162,21 +166,26 @@ function Invoke-ScraperCollection {
         }
     } catch { $depsComplete = $false }
 
+    $getCimProp = {
+        param($Obj, [string]$PropName)
+        if ($Obj -and $Obj.PSObject.Properties[$PropName] -and $null -ne $Obj.$PropName) { [string]$Obj.$PropName } else { '' }
+    }
     foreach ($class in @('CommandLineEventConsumer', 'ActiveScriptEventConsumer', '__EventFilter', '__FilterToConsumerBinding')) {
         try {
             foreach ($item in @(Get-CimInstance -Namespace root\subscription -ClassName $class -ErrorAction Stop)) {
+                $wmiName = & $getCimProp $item 'Name'
                 $wmiSummary = [ordered]@{
-                    Name                = [string]$item.Name
-                    ExecutablePath      = [string]$item.ExecutablePath
-                    CommandLineTemplate = [string]$item.CommandLineTemplate
-                    ScriptingEngine     = [string]$item.ScriptingEngine
-                    ScriptText          = [string]$item.ScriptText
-                    Query               = [string]$item.Query
-                    Filter              = [string]$item.Filter
-                    Consumer            = [string]$item.Consumer
+                    Name                = $wmiName
+                    ExecutablePath      = (& $getCimProp $item 'ExecutablePath')
+                    CommandLineTemplate = (& $getCimProp $item 'CommandLineTemplate')
+                    ScriptingEngine     = (& $getCimProp $item 'ScriptingEngine')
+                    ScriptText          = (& $getCimProp $item 'ScriptText')
+                    Query               = (& $getCimProp $item 'Query')
+                    Filter              = (& $getCimProp $item 'Filter')
+                    Consumer            = (& $getCimProp $item 'Consumer')
                 }
                 $detail = $wmiSummary | ConvertTo-Json -Compress -Depth 2
-                $null = & $addFinding 'WMI' ([string]$item.Name) "root\subscription:$class" $detail 'REVIEW'
+                $null = & $addFinding 'WMI' $wmiName "root\subscription:$class" $detail 'REVIEW'
             }
         } catch { $depsComplete = $false }
     }
@@ -252,7 +261,9 @@ function Get-ScraperQuarantineDecision {
     param($Finding, $CollectionResult)
     $reason = ''
     try {
-        if ($Finding.Category -ne 'Filesystem') { $reason = 'Only Filesystem findings can be quarantined.' }
+        if ($Finding.Category -ne 'Filesystem') {
+            return [PSCustomObject]@{ Allowed = $false; Reason = 'Only Filesystem findings can be quarantined.' }
+        }
         $file = Get-Item -LiteralPath $Finding.Path -Force -ErrorAction Stop
         $allowed = @('.exe', '.ps1', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.hta', '.scr', '.jar', '.py')
         if ($file.PSIsContainer -or $file.Extension.ToLowerInvariant() -notin $allowed) { $reason = 'Non-executable/non-script files are report-only.' }

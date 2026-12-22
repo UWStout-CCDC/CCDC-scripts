@@ -311,9 +311,9 @@ function Get-PaladwinHostProfile {
     $hasDns = [bool]($services | Where-Object Name -EQ 'DNS')
 
     $ipCfg = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue)
-    $ipv4s = @($ipCfg | ForEach-Object { $_.IPv4Address } | Where-Object { $_ } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
-    $gws = @($ipCfg | ForEach-Object { $_.IPv4DefaultGateway.NextHop } | Where-Object { $_ } | Select-Object -Unique)
-    $dnsList = @($ipCfg | ForEach-Object { $_.DNSServer.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
+    $ipv4s = @($ipCfg | Where-Object { $_.PSObject.Properties['IPv4Address'] -and $_.IPv4Address } | ForEach-Object { $_.IPv4Address } | Where-Object { $_ } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+    $gws = @($ipCfg | Where-Object { $_.PSObject.Properties['IPv4DefaultGateway'] -and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4DefaultGateway } | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } | Select-Object -Unique)
+    $dnsList = @($ipCfg | Where-Object { $_.PSObject.Properties['DNSServer'] -and $_.DNSServer } | ForEach-Object { $_.DNSServer } | Where-Object { $_ -and $_.PSObject.Properties['ServerAddresses'] -and $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
 
     $procMap = @{}
     foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { $procMap[[int]$p.Id] = $p.ProcessName }

@@ -109,8 +109,8 @@ function Install-CompetitionPackageDirect {
         'Firefox' { @{ Url = 'https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US'; File = 'FirefoxInstaller.exe'; Exe = $null; Args = @('/S') } }
         '7Zip' { @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi'; File = '7z-x64.msi'; Exe = 'msiexec.exe'; Args = @('/i', '{FILE}', '/qn', '/norestart') } }
         'WindowsFirewallControl' {
-            $wfcArg = if (Get-Service -Name wfcs -ErrorAction SilentlyContinue) { '-update -close' } else { '-install -close' }
-            @{ Url = 'https://binisoft.org/download/wfc6setup.exe'; File = 'wfc6setup.exe'; Exe = $null; Args = @($wfcArg) }
+            $wfcArgs = if (Get-Service -Name wfcs -ErrorAction SilentlyContinue) { @('-update', '-close') } else { @('-install', '-close') }
+            @{ Url = 'https://binisoft.org/download/wfc6setup.exe'; File = 'wfc6setup.exe'; Exe = $null; Args = $wfcArgs }
         }
         'Npcap' { @{ Url = 'https://npcap.com/dist/npcap-1.90.exe'; File = 'npcap-1.90.exe'; Exe = $null; Args = @('/winpcap_mode=yes') } }
     }
@@ -135,7 +135,7 @@ function Invoke-FullShedInstallsScript {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Fallback script missing: $path"
     }
-    $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $path)
+    $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$path`"")
     if ($Branch) { $argsList += '-Branch' }
     $windowsPs = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $proc = Start-Process -FilePath $windowsPs -ArgumentList $argsList -Wait -PassThru -ErrorAction Stop

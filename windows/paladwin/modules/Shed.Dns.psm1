@@ -333,7 +333,7 @@ function Invoke-DnsDiagBasic {
 function Get-DnsStatusSummary {
     $snap = Get-DnsRecoverySnapshot
     $zones = @($snap.Zones | Where-Object { $_.ZoneType -ne 'Cache' -and $_.ZoneName -ne 'TrustAnchors' } | Select-Object ZoneName, ZoneType, IsDsIntegrated, DynamicUpdate, IsPaused)
-    $fwds = @($snap.Forwarders.IPAddress | ForEach-Object { [string]$_ })
+    $fwds = if ($snap.Forwarders -and $snap.Forwarders.PSObject.Properties['IPAddress'] -and $snap.Forwarders.IPAddress) { @($snap.Forwarders.IPAddress | ForEach-Object { [string]$_ }) } else { @() }
     $logging = $null
     try {
         $diag = Get-DnsServerDiagnostics -ComputerName localhost -ErrorAction Stop
@@ -452,7 +452,7 @@ function Restore-DnsFromBackup {
             }
         }
     }
-    $fwdIps = @($forwarders.IPAddress | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $fwdIps = if ($forwarders -and $forwarders.PSObject.Properties['IPAddress'] -and $forwarders.IPAddress) { @($forwarders.IPAddress | ForEach-Object { [string]$_ } | Where-Object { $_ }) } else { @() }
     if ($fwdIps.Count) {
         Set-DnsServerForwarder -ComputerName localhost -IPAddress $fwdIps -ErrorAction Stop
     }
@@ -494,7 +494,8 @@ function Set-DnsLoggingBaseline {
     Import-Module DnsServer -ErrorAction Stop
     $dir = if ($LogDirectory) { Initialize-PaladwinDirectory $LogDirectory -Private } else { Initialize-PaladwinDirectory "$env:SystemDrive\Tools\logs\dns-debug" -Private }
     $logFile = Join-Path $dir 'dns-debug.log'
-    Set-DnsServerDiagnostics -ComputerName localhost -All $true -SaveLogsToPersistentStorage $true -LogFilePath $logFile -MaxMBFileSize 100 -ErrorAction Stop
+    # Note: Set-DnsServerDiagnostics -MaxMBFileSize expects bytes (104857600 = 100 MiB) despite its parameter name.
+    Set-DnsServerDiagnostics -ComputerName localhost -All $true -EnableLoggingToFile $true -SaveLogsToPersistentStorage $true -LogFilePath $logFile -MaxMBFileSize 104857600 -ErrorAction Stop
     & "$env:SystemRoot\System32\wevtutil.exe" sl 'DNS Server' /ms:67108864 2>&1 | Out-Null
     $diag = Get-DnsServerDiagnostics -ComputerName localhost -ErrorAction Stop
     if ($ActionsFile) { Add-PaladwinAction -ActionsFile $ActionsFile -Kind 'DnsLogging' -Status 'Completed' -Data @{ LogFile = $diag.LogFilePath; EventLogLevel = $diag.EventLogLevel } | Out-Null }

@@ -8,41 +8,24 @@ Bootstrap PowerShell 7.6+, PSTui, Paladwin modules, and fallback shed-scripts.
 Runs elevated in Windows PowerShell 5.1 (or PowerShell 7+).
 Prepares ACL-protected C:\Tools directories, ensures PowerShell 7.6+ is
 available (x64 MSI primary, portable x64 .zip fallback), downloads Paladwin,
-its modules, and the standalone fallback shed-scripts directly from GitHub
-(or a specified -LocalSource), saves pinned PSTui 1.0.0 locally for offline
-use, and writes C:\Tools\paladwin.cmd.
+its modules, and the standalone fallback shed-scripts directly from GitHub,
+saves pinned PSTui 1.0.0 locally for offline use, and writes C:\Tools\paladwin.cmd.
 
 NOTE
   shed-recovery.ps1 is intentionally excluded.
 .PARAMETER Branch
 Download Paladwin and shed-scripts from shed-branch instead of master.
-.PARAMETER InstallDir
-Base tools directory. Defaults to C:\Tools.
-.PARAMETER LocalSource
-Optional path to a local windows\paladwin directory for offline or local
-development installs without fetching from GitHub.
-.PARAMETER SkipExisting
-Keep already-present files under C:\Tools\paladwin instead of updating them.
-.PARAMETER SkipPwsh
-Skip PowerShell 7.6 installation and require an already-installed pwsh 7.6+.
-.PARAMETER SkipDeps
-Skip downloading PSTui from PSGallery (e.g. offline installs where deps\ already exists).
 .EXAMPLE
 .\paladwin-install.ps1
 .EXAMPLE
 .\paladwin-install.ps1 -Branch
-.EXAMPLE
-.\paladwin-install.ps1 -LocalSource D:\CCDC-scripts\windows\paladwin
 #>
 [CmdletBinding()]
 param(
-    [switch]$Branch,
-    [string]$InstallDir = 'C:\Tools',
-    [string]$LocalSource,
-    [switch]$SkipExisting,
-    [switch]$SkipPwsh,
-    [switch]$SkipDeps
+    [switch]$Branch
 )
+
+$InstallDir = 'C:\Tools'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -318,10 +301,14 @@ function Test-PowerShell7Executable {
         return $false
     }
     $prevUpdateCheck = $env:POWERSHELL_UPDATECHECK
+    $prevEap = $ErrorActionPreference
     try {
         $env:POWERSHELL_UPDATECHECK = 'Off'
+        # Prevent Windows PowerShell 5.1 from turning the first stderr line into a terminating error.
+        $ErrorActionPreference = 'Continue'
         $rawOut = @(& $Path -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>&1)
         $code = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
         $outText = (@($rawOut | ForEach-Object { [string]$_ }) -join ' | ').Trim()
         if ($code -ne 0) {
             Write-Log "pwsh version check failed for $Path (exit code $code): $outText" 'WARN'
@@ -343,6 +330,7 @@ function Test-PowerShell7Executable {
         Write-Log "pwsh version check threw for ${Path}: $($_.Exception.Message)" 'WARN'
         return $false
     } finally {
+        $ErrorActionPreference = $prevEap
         if ($null -eq $prevUpdateCheck) { Remove-Item Env:POWERSHELL_UPDATECHECK -ErrorAction SilentlyContinue }
         else { $env:POWERSHELL_UPDATECHECK = $prevUpdateCheck }
     }
@@ -525,16 +513,34 @@ function Install-PaladwinDependencies {
 `$ErrorActionPreference = 'Stop'
 `$ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+`$saved = `$false
 if (Get-Command Save-PSResource -ErrorAction SilentlyContinue) {
-    Save-PSResource -Name 'PSTui' -Version '$($script:PstuiVersion)' -Path '$escapedDeps' -TrustRepository -ErrorAction Stop
-} else {
-    Save-Module -Name 'PSTui' -RequiredVersion '$($script:PstuiVersion)' -Path '$escapedDeps' -Force -ErrorAction Stop
+    try {
+        Save-PSResource -Name 'PSTui' -Version '$($script:PstuiVersion)' -Repository 'PSGallery' -Path '$escapedDeps' -TrustRepository -ErrorAction Stop
+        `$saved = Test-Path -LiteralPath (Join-Path '$escapedDeps' 'PSTui\$($script:PstuiVersion)\PSTui.psd1') -PathType Leaf
+    } catch {
+        Write-Output "Save-PSResource failed: `$(`$_.Exception.Message)"
+    }
+}
+if (-not `$saved) {
+    Save-Module -Name 'PSTui' -RequiredVersion '$($script:PstuiVersion)' -Repository 'PSGallery' -Path '$escapedDeps' -Force -ErrorAction Stop
 }
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    $output = & $PwshPath -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $expectedManifest -PathType Leaf)) {
-        Write-Log "Failed to stage PSTui $($script:PstuiVersion): $($output -join ' ')" 'WARN'
+    # Prevent Windows PowerShell 5.1 from turning the first stderr line ("Save-PSResource:") into a terminating error.
+    $prevEap = $ErrorActionPreference
+    $exitCode = 1
+    $output = @()
+    try {
+        $ErrorActionPreference = 'Continue'
+        $rawOut = & $PwshPath -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1
+        $exitCode = $LASTEXITCODE
+        $output = @($rawOut | ForEach-Object { [string]$_ })
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($exitCode -ne 0 -or -not (Test-Path -LiteralPath $expectedManifest -PathType Leaf)) {
+        Write-Log "Failed to stage PSTui $($script:PstuiVersion) (exit $exitCode): $($output -join ' | ')" 'WARN'
         return $false
     }
     if (-not (Test-TrustedPath $DepsDir -Recurse)) {
@@ -624,11 +630,11 @@ try { Start-Transcript -LiteralPath $transcriptPath -ErrorAction Stop | Out-Null
 $exitCode = 0
 try {
     Write-RunHeading 'PowerShell 7.6 setup'
-    $pwshPath = Initialize-PowerShell7 -DownloadsDir $DownloadsDir -InstallDir $InstallDir -SkipInstall:$SkipPwsh
+    $pwshPath = Initialize-PowerShell7 -DownloadsDir $DownloadsDir -InstallDir $InstallDir
 
     Write-RunHeading 'Paladwin and fallback scripts'
     $branchName = if ($Branch) { 'shed-branch' } else { 'master' }
-    $fileResults = @(Install-PaladwinPayload -PaladwinDir $PaladwinDir -BranchName $branchName -SourceOverride $LocalSource -KeepExisting:$SkipExisting)
+    $fileResults = @(Install-PaladwinPayload -PaladwinDir $PaladwinDir -BranchName $branchName)
     $fileResults | Format-Table File, Status, Details -AutoSize -Wrap | Out-String | Write-Host
 
     $failedFiles = @($fileResults | Where-Object Status -EQ 'Failed')
@@ -637,13 +643,7 @@ try {
     }
 
     Write-RunHeading 'TUI dependencies (PSTui)'
-    $depsReady = $false
-    if ($SkipDeps) {
-        Write-Log 'Skipping PSTui download (-SkipDeps).' 'INFO'
-        $depsReady = Test-Path -LiteralPath (Join-Path $DepsDir "PSTui\$($script:PstuiVersion)\PSTui.psd1")
-    } else {
-        $depsReady = Install-PaladwinDependencies -PwshPath $pwshPath -DepsDir $DepsDir
-    }
+    $depsReady = Install-PaladwinDependencies -PwshPath $pwshPath -DepsDir $DepsDir
     if (-not $depsReady) {
         Write-Log 'PSTui was not staged; paladwin.ps1 will start in console fallback mode until PSTui is installed.' 'WARN'
     }

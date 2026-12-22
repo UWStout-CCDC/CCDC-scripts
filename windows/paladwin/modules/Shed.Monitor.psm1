@@ -206,9 +206,9 @@ function Invoke-MonitorCollectorDirect {
             'Network' {
                 $cfgs = @(Get-NetIPConfiguration -ErrorAction Stop)
                 $rows = foreach ($c in $cfgs) {
-                    $ips = @($c.IPv4Address | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ', '
-                    $gw = @($c.IPv4DefaultGateway.NextHop) -join ', '
-                    $dns = @($c.DNSServer.ServerAddresses) -join ', '
+                    $ips = @($(if ($c.PSObject.Properties['IPv4Address'] -and $c.IPv4Address) { $c.IPv4Address | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } })) -join ', '
+                    $gw = @($(if ($c.PSObject.Properties['IPv4DefaultGateway'] -and $c.IPv4DefaultGateway) { $c.IPv4DefaultGateway | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } })) -join ', '
+                    $dns = @($(if ($c.PSObject.Properties['DNSServer'] -and $c.DNSServer) { $c.DNSServer | Where-Object { $_ -and $_.PSObject.Properties['ServerAddresses'] -and $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } })) -join ', '
                     $status = if ($ips) { 'OK' } else { 'WARN' }
                     New-MonitorRow "net/$($c.InterfaceIndex)" 'Network' $status $c.InterfaceAlias "IP: $ips | GW: $gw | DNS: $dns" $c.InterfaceDescription "$ips|$gw|$dns" $nowStr
                 }
@@ -261,7 +261,7 @@ function Invoke-MonitorCollectorDirect {
             }
             'Connectivity' {
                 $rows = [Collections.Generic.List[object]]::new()
-                $gws = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | ForEach-Object { $_.IPv4DefaultGateway.NextHop } | Where-Object { $_ } | Select-Object -Unique)
+                $gws = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['IPv4DefaultGateway'] -and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4DefaultGateway } | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } | Select-Object -Unique)
                 foreach ($gw in $gws) {
                     $ok = Test-Connection -TargetName $gw -Count 1 -TimeoutSeconds 2 -Quiet -ErrorAction SilentlyContinue
                     $rows.Add((New-MonitorRow "conn/gw/$gw" 'Connectivity' $(if ($ok) { 'OK' } else { 'FAIL' }) "Gateway $gw" $(if ($ok) { 'ICMP reachable' } else { 'ICMP unreachable' }) '' "$ok" $nowStr))
@@ -329,8 +329,8 @@ function Invoke-MonitorCollectorDirect {
                         foreach ($ev in $evs) {
                             $recId = [long]$ev.RecordId
                             if ($newCursors.ContainsKey($spec.Log) -and $recId -le [long]$newCursors[$spec.Log]) { continue }
-                            $msg = ($ev.Message -split "`n")[0]
-                            $rows.Add((New-MonitorRow "$($spec.Log)/$recId" 'Events' 'INFO' "$($spec.Log) $($ev.Id)" $msg $ev.Message ([string]$recId) $ev.TimeCreated.ToUniversalTime().ToString('o')))
+                            $msg = if ($ev.Message) { ($ev.Message -split "`n")[0] } else { '' }
+                            $rows.Add((New-MonitorRow "$($spec.Log)/$recId" 'Events' 'INFO' "$($spec.Log) $($ev.Id)" $msg ([string]$ev.Message) ([string]$recId) $ev.TimeCreated.ToUniversalTime().ToString('o')))
                         }
                         if ($evs.Count) {
                             $maxId = ($evs | Measure-Object -Property RecordId -Maximum).Maximum

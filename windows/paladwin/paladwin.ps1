@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 
 <#
 .SYNOPSIS
@@ -24,16 +24,7 @@ Sections (in order):
 #>
 [CmdletBinding()]
 param(
-    [string]$InternalCidr,
-    [string]$DomainName,
-    # MSSQL parameters commented out while Paladwin is AD-DNS exclusive:
-    # [string[]]$SqlTcpPorts = @('1433'),
-    # [switch]$SqlBrowser,
-    [string]$WebProbeUrl,
-    [string]$DependencyPath,
     [switch]$Reconfigure,
-    [switch]$Snapshot,
-    [string]$SnapshotDirectory,
     [switch]$ConsoleFallback
 )
 
@@ -420,7 +411,7 @@ function Get-SectionAlertBadges {
         'Hardening'         = $hardWarn
         'Firewall'          = $fwWarn
         'Logs & Audit'      = $logGap
-        'Scrape & Tools'    = @($State.Scraper).Count
+        'Scrape & Tools'    = @($State.Scraper | Where-Object { $_.Severity -in @('HIGH', 'WARN') }).Count
     }
 }
 
@@ -513,13 +504,13 @@ function Get-SectionLines {
                     $lines += "  Cleanup preview unavailable: $($ac.CleanupError)"
                 } elseif ($ac.CleanupPlan.Count) {
                     $lines += @($ac.CleanupPlan | ForEach-Object {
-                        "  [WARN] $($_.Account) -> remove from $($_.Group) ($($_.Reason))"
+                        "  [WARN] $($_.Account) -> $($_.Group) [$($_.Action)]"
                     })
                 } else {
                     $lines += '  [OK  ] No non-standard privileged memberships flagged.'
                 }
                 $lines += @('', '--- AD / Local Users ---')
-                $lines += @($ac.Users | Sort-Object Enabled, Name -Descending | Select-Object -First 60 | ForEach-Object {
+                $lines += @($ac.Users | Sort-Object @{ Expression = 'Enabled'; Descending = $true }, Name | Select-Object -First 60 | ForEach-Object {
                     $stateTag = if ($_.Enabled) { 'ON ' } else { 'OFF' }
                     $pwSet = if ($_.PasswordLastSet) { ([datetime]$_.PasswordLastSet).ToString('yyyy-MM-dd') } else { 'never' }
                     $grpCnt = @($_.MemberOf).Count
@@ -624,7 +615,7 @@ function Get-SectionLines {
             @('', '--- Active Rules ---') +
             @($fv.Rows | ForEach-Object {
                 $flagText = if ($_.Flag) { " [$($_.Flag)]" } else { '' }
-                "  $($_.Action.PadRight(5)) | $($_.Direction.PadRight(8)) | $($_.Category.PadRight(16)) | Port=$($_.LocalPort.PadRight(9)) | $($_.DisplayName)$flagText"
+                "  $($_.Action.PadRight(5)) | $($_.Direction.PadRight(8)) | $($_.Category.PadRight(16)) | Port=$(([string]$_.LocalPort).PadRight(9)) | $($_.DisplayName)$flagText"
             })
         }
         'Net & Queries' {
@@ -904,6 +895,52 @@ function Start-PaladwinTui {
         $window.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $window.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
 
+        # Sync driver screen size with the actual console window (fixes small top-left box on Windows conhost).
+        $winCols = 0; $winRows = 0
+        try {
+            $winCols = [Console]::WindowWidth
+            $winRows = [Console]::WindowHeight
+            if ($app.Driver -and $winCols -gt 0 -and $winRows -gt 0) {
+                if ($app.Driver.PSObject.Methods['SetScreenSize']) {
+                    $app.Driver.SetScreenSize($winCols, $winRows)
+                } elseif ($app.Driver.PSObject.Properties['Cols'] -and $app.Driver.PSObject.Properties['Rows']) {
+                    if ($app.Driver.Cols -lt $winCols -or $app.Driver.Rows -lt $winRows) {
+                        $sizeType = 'System.Drawing.Size' -as [type]
+                        if ($sizeType -and $app.PSObject.Properties['Screen']) {
+                            $rectType = 'System.Drawing.Rectangle' -as [type]
+                            if ($rectType) { $app.Screen = $rectType::new(0, 0, $winCols, $winRows) }
+                        }
+                    }
+                }
+            }
+            if ($app.PSObject.Methods['LayoutAndDraw']) { $app.LayoutAndDraw() }
+        } catch {}
+
+        # Replace Unicode button bracket/shadow glyphs with ASCII so Windows Server conhost never shows [?] boxes.
+        try {
+            $glyphType = ('Terminal.Gui.Configuration.Glyphs' -as [type]) ?? ('Terminal.Gui.Drawing.Glyphs' -as [type])
+            if ($glyphType) {
+                $runeType = 'System.Text.Rune' -as [type]
+                $setGlyph = {
+                    param([string]$Prop, [string]$Ch)
+                    $p = $glyphType.GetProperty($Prop)
+                    if ($p -and $p.CanWrite) {
+                        if ($runeType -and $p.PropertyType -eq $runeType) {
+                            $p.SetValue($null, $runeType::new([int][char]$Ch))
+                        } elseif ($p.PropertyType -eq [char]) {
+                            $p.SetValue($null, [char]$Ch)
+                        } elseif ($p.PropertyType -eq [string]) {
+                            $p.SetValue($null, $Ch)
+                        }
+                    }
+                }
+                & $setGlyph 'LeftBracket' '['
+                & $setGlyph 'RightBracket' ']'
+                & $setGlyph 'LeftDefaultIndicator' ' '
+                & $setGlyph 'RightDefaultIndicator' ' '
+            }
+        } catch {}
+
         $navFrame = [Terminal.Gui.Views.FrameView]::new()
         $navFrame.Title = 'Sections'
         $navFrame.X = 0; $navFrame.Y = 0; $navFrame.Width = 26
@@ -927,8 +964,8 @@ function Start-PaladwinTui {
         $topLeft.Width = [Terminal.Gui.ViewBase.Dim]::Percent(50)
         $topLeft.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $topLeft.CanFocus = $false
-        $topLeftText = [Terminal.Gui.Views.TextView]::new()
-        $topLeftText.ReadOnly = $true; $topLeftText.CanFocus = $false; $topLeftText.X = 0; $topLeftText.Y = 0
+        $topLeftText = [Terminal.Gui.Views.Label]::new()
+        $topLeftText.CanFocus = $false; $topLeftText.X = 0; $topLeftText.Y = 0
         $topLeftText.Width = [Terminal.Gui.ViewBase.Dim]::Fill(); $topLeftText.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $null = $topLeft.Add($topLeftText)
 
@@ -938,8 +975,8 @@ function Start-PaladwinTui {
         $topRight.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $topRight.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $topRight.CanFocus = $false
-        $topRightText = [Terminal.Gui.Views.TextView]::new()
-        $topRightText.ReadOnly = $true; $topRightText.CanFocus = $false; $topRightText.X = 0; $topRightText.Y = 0
+        $topRightText = [Terminal.Gui.Views.Label]::new()
+        $topRightText.CanFocus = $false; $topRightText.X = 0; $topRightText.Y = 0
         $topRightText.Width = [Terminal.Gui.ViewBase.Dim]::Fill(); $topRightText.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $null = $topRight.Add($topRightText)
         $null = $topRow.Add($topLeft, $topRight)
@@ -959,7 +996,8 @@ function Start-PaladwinTui {
         $statusLabel = [Terminal.Gui.Views.Label]::new()
         $statusLabel.X = 0; $statusLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(2)
         $statusLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
-        $statusLabel.Text = "Ready | Workspace: $($script:Workspace.BaseDirectory)"
+        $screenInfo = if ($app.PSObject.Properties['Screen']) { "$($app.Screen.Width)x$($app.Screen.Height)" } elseif ($app.Driver -and $app.Driver.PSObject.Properties['Cols']) { "$($app.Driver.Cols)x$($app.Driver.Rows)" } else { "${winCols}x${winRows}" }
+        $statusLabel.Text = "Ready | Console=${winCols}x${winRows} | Screen=$screenInfo | Workspace: $($script:Workspace.BaseDirectory)"
 
         $btnRefresh = [Terminal.Gui.Views.Button]::new(); $btnRefresh.Text = 'Refresh'; $btnRefresh.X = 0; $btnRefresh.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnDnsBackup = [Terminal.Gui.Views.Button]::new(); $btnDnsBackup.Text = 'DNS Bkup'; $btnDnsBackup.X = 13; $btnDnsBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
@@ -967,22 +1005,50 @@ function Start-PaladwinTui {
         $btnAudit = [Terminal.Gui.Views.Button]::new(); $btnAudit.Text = 'AuditPol'; $btnAudit.X = 43; $btnAudit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 57; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 69; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $shadowType = 'Terminal.Gui.Views.ShadowStyle' -as [type]
+        foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)) {
+            if ($shadowType -and $b.PSObject.Properties['ShadowStyle']) {
+                try { $b.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
+            }
+            if ($b.PSObject.Properties['NoDecorations']) {
+                try { $b.NoDecorations = $true; $b.Text = "[ $($b.Text) ]" } catch {}
+            }
+        }
 
-        # Apply dark high-contrast Terminal.Gui v2 theme safely (optional: never blocks TUI startup if v2 API differs).
+        # Apply dark high-contrast Terminal.Gui v2 theme safely (Color is a struct in v2, not an enum).
         try {
             $schemeType = ('Terminal.Gui.Drawing.Scheme' -as [type]) ?? ('Terminal.Gui.Drawing.ColorScheme' -as [type]) ?? ('Terminal.Gui.Configuration.Scheme' -as [type])
             $attrType = ('Terminal.Gui.Drawing.Attribute' -as [type])
             $colorType = ('Terminal.Gui.Drawing.Color' -as [type]) ?? ('Terminal.Gui.Color' -as [type])
+            $colorNameType = ('Terminal.Gui.Drawing.ColorName' -as [type]) ?? ('Terminal.Gui.ColorName' -as [type])
+            $resolveColor = {
+                param([string]$Name)
+                if ($colorNameType -and $colorNameType.IsEnum) {
+                    try { return $colorType::new([Enum]::Parse($colorNameType, $Name)) } catch {}
+                }
+                if ($colorType.IsEnum) {
+                    try { return [Enum]::Parse($colorType, $Name) } catch {}
+                }
+                $prop = $colorType.GetProperty($Name, [Reflection.BindingFlags]'Public,Static')
+                if ($prop) { return $prop.GetValue($null) }
+                $fld = $colorType.GetField($Name, [Reflection.BindingFlags]'Public,Static')
+                if ($fld) { return $fld.GetValue($null) }
+                $rgb = @{
+                    Black = @(0,0,0); White = @(220,220,220); Cyan = @(0,175,175); BrightCyan = @(0,255,255)
+                    Blue = @(0,95,175); BrightYellow = @(255,255,85); BrightGreen = @(85,255,85)
+                    DarkGray = @(68,68,68); Red = @(175,0,0); BrightRed = @(255,85,85)
+                }[$Name]
+                return $colorType::new([int]$rgb[0], [int]$rgb[1], [int]$rgb[2])
+            }
             if ($schemeType -and $attrType -and $colorType) {
                 $mkAttr = {
                     param([string]$Fg, [string]$Bg)
-                    $attrType::new([Enum]::Parse($colorType, $Fg), [Enum]::Parse($colorType, $Bg))
+                    $attrType::new((& $resolveColor $Fg), (& $resolveColor $Bg))
                 }
                 $mkScheme = {
                     param($Normal, $Focus, $HotNormal, $HotFocus)
                     try {
-                        $s = $schemeType::new($Normal, $Focus, $HotNormal, $HotFocus, $Normal)
-                        return $s
+                        return $schemeType::new($Normal, $Focus, $HotNormal, $HotFocus, $Normal)
                     } catch {
                         $s = $schemeType::new()
                         $s.Normal = $Normal
@@ -1007,14 +1073,16 @@ function Start-PaladwinTui {
                 & $setViewScheme $window $baseScheme
                 & $setViewScheme $navFrame $baseScheme
                 & $setViewScheme $topLeft $panelScheme
+                & $setViewScheme $topLeftText $panelScheme
                 & $setViewScheme $topRight $panelScheme
+                & $setViewScheme $topRightText $panelScheme
                 & $setViewScheme $listBox $baseScheme
                 & $setViewScheme $statusLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
             }
         } catch {
-            $statusLabel.Text = "Ready (default theme: $($_.Exception.Message))"
+            $statusLabel.Text = "$($statusLabel.Text) | theme fallback: $($_.Exception.Message)"
         }
 
         $updateNavBadges = {
@@ -1114,24 +1182,69 @@ function Start-PaladwinTui {
         }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
-        # Keyboard-only navigation fixes:
-        # - Esc jumps straight back to Sections from anywhere (including bottom buttons).
-        # - UpArrow on any bottom button jumps directly back into the main Items list.
+        # Keyboard-only directional navigation attached directly to each focusable view:
+        # - RightArrow on Sections -> Items; LeftArrow on Items -> Sections
+        # - DownArrow at bottom of Sections/Items -> Bottom button bar (Refresh)
+        # - UpArrow on any bottom button -> Items
+        # - LeftArrow/RightArrow moves across bottom buttons
+        # - Esc from anywhere -> Sections
         try {
             $buttons = @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
-            $null = & $bindEvent $window @('KeyDown') {
+            $getKeyName = {
+                param($KeyObj)
+                if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['KeyCode']) { [string]$KeyObj.KeyCode } else { [string]$KeyObj }
+            }
+            $markHandled = {
+                param($KeyObj)
+                if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['Handled']) { $KeyObj.Handled = $true }
+            }
+
+            $null = & $bindEvent $navList @('KeyDown') {
                 param($sender, $key)
-                $kName = if ($null -ne $key -and $key.PSObject.Properties['KeyCode']) { [string]$key.KeyCode } else { [string]$key }
-                if ($kName -match '^(Esc|Escape)$') {
-                    $null = $navList.SetFocus()
-                    if ($key.PSObject.Properties['Handled']) { $key.Handled = $true }
-                } elseif ($kName -match 'CursorUp|UpArrow|^Up$') {
-                    if ($buttons | Where-Object { $_.HasFocus }) {
-                        $null = $itemList.SetFocus()
-                        if ($key.PSObject.Properties['Handled']) { $key.Handled = $true }
+                $k = & $getKeyName $key
+                if ($k -match 'CursorRight|RightArrow|^Right$') {
+                    $null = $itemList.SetFocus(); & $markHandled $key
+                } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
+                    $lastIdx = if ($navList.Source) { $navList.Source.Count - 1 } else { -1 }
+                    if ($lastIdx -ge 0 -and $navList.SelectedItem -ge $lastIdx) {
+                        $null = $btnRefresh.SetFocus(); & $markHandled $key
                     }
                 }
             }
+
+            $null = & $bindEvent $itemList @('KeyDown') {
+                param($sender, $key)
+                $k = & $getKeyName $key
+                if ($k -match '^(Esc|Escape)$|CursorLeft|LeftArrow|^Left$') {
+                    $null = $navList.SetFocus(); & $markHandled $key
+                } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
+                    $lastIdx = if ($itemList.Source) { $itemList.Source.Count - 1 } else { -1 }
+                    if ($lastIdx -ge 0 -and $itemList.SelectedItem -ge $lastIdx) {
+                        $null = $btnRefresh.SetFocus(); & $markHandled $key
+                    }
+                }
+            }
+
+            for ($bi = 0; $bi -lt $buttons.Count; $bi++) {
+                $btnIdx = $bi
+                $btnRef = $buttons[$bi]
+                $null = & $bindEvent $btnRef @('KeyDown') {
+                    param($sender, $key)
+                    $k = & $getKeyName $key
+                    if ($k -match '^(Esc|Escape)$') {
+                        $null = $navList.SetFocus(); & $markHandled $key
+                    } elseif ($k -match 'CursorUp|UpArrow|^Up$') {
+                        $null = $itemList.SetFocus(); & $markHandled $key
+                    } elseif ($k -match 'CursorRight|RightArrow|^Right$') {
+                        $nextBtn = $buttons[($btnIdx + 1) % $buttons.Count]
+                        $null = $nextBtn.SetFocus(); & $markHandled $key
+                    } elseif ($k -match 'CursorLeft|LeftArrow|^Left$') {
+                        $prevBtn = $buttons[($btnIdx - 1 + $buttons.Count) % $buttons.Count]
+                        $null = $prevBtn.SetFocus(); & $markHandled $key
+                    }
+                }.GetNewClosure()
+            }
+
             # Put initial focus on the Sections sidebar for immediate arrow-key browsing.
             $null = $navList.SetFocus()
         } catch {
@@ -1157,8 +1270,8 @@ if ($useSaved) {
     Write-Host "`nLoaded saved config ($($script:Workspace.ConfigFile)) | CIDR=$($savedConfig.InternalCidr) | Domain=$($savedConfig.DomainName) | Probe=$($savedConfig.WebProbeUrl)" -ForegroundColor DarkCyan
     Write-Host 'Pass -Reconfigure to prompt for new values.' -ForegroundColor DarkGray
 }
-$session = Read-PaladwinSessionContext -HostProfile $hostProfile -PresetCidr $InternalCidr -PresetDomain $DomainName -PresetWebUrl $WebProbeUrl -SavedConfig $savedConfig -SkipPrompts:$useSaved
-if (-not $useSaved -or $InternalCidr -or $DomainName -or $WebProbeUrl) {
+$session = Read-PaladwinSessionContext -HostProfile $hostProfile -SavedConfig $savedConfig -SkipPrompts:$useSaved
+if (-not $useSaved) {
     try {
         $null = Save-PaladwinConfig -ConfigFile $script:Workspace.ConfigFile -SessionContext $session
         Write-Host "Saved config to $($script:Workspace.ConfigFile)" -ForegroundColor DarkGreen
@@ -1167,26 +1280,21 @@ if (-not $useSaved -or $InternalCidr -or $DomainName -or $WebProbeUrl) {
     }
 }
 
+$script:SessionStartedAt = [DateTimeOffset]::UtcNow
+$runMode = if ($ConsoleFallback) { 'ConsoleFallback' } else { 'Interactive' }
+$currentUser = if ($env:USERDOMAIN -and $env:USERNAME) { "$env:USERDOMAIN\$env:USERNAME" } elseif ($env:USERNAME) { $env:USERNAME } elseif ($env:USER) { $env:USER } else { 'unknown' }
+try {
+    $null = Add-PaladwinAction -ActionsFile $script:Workspace.ActionsFile -Kind 'SessionStart' -Status 'OK' -Data @{ Host = $hostProfile.HostName; User = $currentUser; Mode = $runMode }
+} catch {}
+
 $mon = New-MonitorState -Profile $session.Profile -Domain $session.DomainName -WebTarget $session.WebProbeUrl
 try {
     Write-Host "`nCollecting initial host inventory..." -ForegroundColor Cyan
     Update-MonitorState -State $mon
     $initialState = Get-PaladwinState -SessionContext $session -MonitorState $mon -ShowProgress
 
-    if ($Snapshot) {
-        $deadline = [DateTimeOffset]::UtcNow.AddSeconds(10)
-        while ((@($mon.Jobs | Where-Object { -not $_.LastSuccess }).Count -gt 0) -and ([DateTimeOffset]::UtcNow -lt $deadline)) {
-            Start-Sleep -Milliseconds 50
-            Update-MonitorState -State $mon
-        }
-        Update-PaladwinStateMonitorOnly -State $initialState -MonitorState $mon
-        $out = Export-PaladwinSnapshot -State $initialState -OutDirectory $SnapshotDirectory
-        Write-Output $out
-        return
-    }
-
     $tuiRan = $false
-    if (-not $ConsoleFallback -and (Resolve-PaladwinGui -ExplicitPath $DependencyPath)) {
+    if (-not $ConsoleFallback -and (Resolve-PaladwinGui)) {
         try {
             Start-PaladwinTui -SessionContext $session -InitialState $initialState -MonitorState $mon
             $tuiRan = $true
@@ -1199,4 +1307,8 @@ try {
     }
 } finally {
     Stop-MonitorState -State $mon
+    $elapsedSec = [Math]::Round(([DateTimeOffset]::UtcNow - $script:SessionStartedAt).TotalSeconds)
+    try {
+        $null = Add-PaladwinAction -ActionsFile $script:Workspace.ActionsFile -Kind 'SessionEnd' -Status 'OK' -Data @{ Host = $hostProfile.HostName; User = $currentUser; Mode = $runMode; DurationSeconds = $elapsedSec }
+    } catch {}
 }
