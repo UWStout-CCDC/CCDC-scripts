@@ -1385,7 +1385,7 @@ function Start-PaladwinTui {
                 $tv.X = 0; $tv.Y = 0
                 $tv.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
                 $tv.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
-                $tv.FullRowSelect = $true
+                if ($tv.PSObject.Properties['FullRowSelect']) { $tv.FullRowSelect = $true }
                 if ($tv.PSObject.Properties['Style'] -and $tv.Style) {
                     $st = $tv.Style
                     foreach ($boolOff in @('ShowHeaders', 'AlwaysShowHeaders', 'ShowVerticalHeaderLines', 'ShowVerticalCellLines', 'ShowHorizontalHeaderUnderline', 'ShowHorizontalScrollIndicators')) {
@@ -1393,8 +1393,10 @@ function Start-PaladwinTui {
                     }
                     if ($st.PSObject.Properties['ExpandLastColumn']) { $st.ExpandLastColumn = $true }
                 }
-                $itemList = $tv
-                $useTableView = $true
+                if ($tv.PSObject.Properties['Table']) {
+                    $itemList = $tv
+                    $useTableView = $true
+                }
             } catch {
                 $useTableView = $false
             }
@@ -1404,6 +1406,59 @@ function Start-PaladwinTui {
             $itemList.X = 0; $itemList.Y = 0
             $itemList.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
             $itemList.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        }
+        $getItemRow = {
+            if (-not $useTableView) {
+                return $(if ($null -eq $itemList.SelectedItem) { -1 } else { [int]$itemList.SelectedItem })
+            }
+            $pSelRow = $itemList.PSObject.Properties['SelectedRow']
+            if ($pSelRow) { return [int]$pSelRow.Value }
+            $pSelItem = $itemList.PSObject.Properties['SelectedItem']
+            if ($pSelItem) { return [int]$pSelItem.Value }
+            foreach ($propName in @('SelectedCell', 'Value')) {
+                $pCell = $itemList.PSObject.Properties[$propName]
+                if ($pCell -and $null -ne $pCell.Value -and $pCell.Value.PSObject.Properties['Y']) {
+                    return [int]$pCell.Value.Y
+                }
+            }
+            return 0
+        }
+        $setItemRow = {
+            param([int]$RowIndex)
+            if ($RowIndex -lt 0) { $RowIndex = 0 }
+            if (-not $useTableView) {
+                $itemList.SelectedItem = $RowIndex
+                return
+            }
+            $pSelRow = $itemList.PSObject.Properties['SelectedRow']
+            if ($pSelRow -and $pSelRow.IsSettable) { $pSelRow.Value = $RowIndex; return }
+            $pSelItem = $itemList.PSObject.Properties['SelectedItem']
+            if ($pSelItem -and $pSelItem.IsSettable) { $pSelItem.Value = $RowIndex; return }
+            if ($itemList.PSObject.Methods['SetSelection']) {
+                try { $null = $itemList.SetSelection(0, $RowIndex, $false); return } catch {}
+                try { $null = $itemList.SetSelection(0, $RowIndex); return } catch {}
+            }
+            $ptType = 'System.Drawing.Point' -as [type]
+            if ($ptType) {
+                foreach ($propName in @('SelectedCell', 'Value')) {
+                    $pCell = $itemList.PSObject.Properties[$propName]
+                    if ($pCell -and $pCell.IsSettable) {
+                        try { $pCell.Value = $ptType::new(0, $RowIndex); return } catch {}
+                    }
+                }
+            }
+        }
+        $getItemCount = {
+            if ($useTableView) {
+                $tbl = if ($itemList.PSObject.Properties['Table']) { $itemList.Table } else { $null }
+                if ($null -eq $tbl) { return 0 }
+                $rowsProp = $tbl.PSObject.Properties['Rows']
+                if ($rowsProp -and $rowsProp.Value -is [int]) { return [int]$rowsProp.Value }
+                if ($rowsProp -and $null -ne $rowsProp.Value -and $rowsProp.Value.PSObject.Properties['Count']) { return [int]$rowsProp.Value.Count }
+                return 0
+            }
+            if ($itemList.Source) { return [int]$itemList.Source.Count }
+            return 0
         }
         $null = $listBox.Add($itemList)
 
@@ -1552,7 +1607,11 @@ function Start-PaladwinTui {
                         }
                         $propInfo = $itemList.Style.GetType().GetProperty('RowColorGetter')
                         if ($propInfo -and $propInfo.CanWrite) {
-                            $itemList.Style.RowColorGetter = $getterSb -as $propInfo.PropertyType
+                            $invokeMethod = $propInfo.PropertyType.GetMethod('Invoke')
+                            $retType = if ($invokeMethod) { $invokeMethod.ReturnType } else { $null }
+                            if ($null -eq $retType -or $retType.IsAssignableFrom($schemeType) -or $retType -eq [object]) {
+                                $itemList.Style.RowColorGetter = $getterSb -as $propInfo.PropertyType
+                            }
                         }
                     } catch {
                         $statusLabel.Text = "Row color error: $($_.Exception.Message)"
@@ -1660,7 +1719,7 @@ function Start-PaladwinTui {
 
             $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
-            $curItemIdx = if ($useTableView) { $itemList.SelectedRow } else { $itemList.SelectedItem }
+            $curItemIdx = & $getItemRow
             $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $curItemIdx -and $curItemIdx -ge 0) { [int]$curItemIdx } else { 0 }
             $script:LastRenderedSection = $sec
             $listBox.Title = if ($sec -eq 'Tools') { 'Tools (Enter to install selected)' } else { $sec }
@@ -1680,12 +1739,12 @@ function Start-PaladwinTui {
                 foreach ($ln in $lines) { $null = $dt.Rows.Add($ln) }
                 $itemList.Table = $dtSourceType::new($dt)
                 if ($lines.Count -gt 0) {
-                    $itemList.SelectedRow = [Math]::Min($lines.Count - 1, $prevItemSel)
+                    & $setItemRow ([Math]::Min($lines.Count - 1, $prevItemSel))
                 }
             } else {
                 $itemList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$lines)
                 if ($lines.Count -gt 0) {
-                    $itemList.SelectedItem = [Math]::Min($lines.Count - 1, $prevItemSel)
+                    & $setItemRow ([Math]::Min($lines.Count - 1, $prevItemSel))
                 }
             }
         }
@@ -1834,7 +1893,7 @@ function Start-PaladwinTui {
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
                 if ($k -match '^(Enter|Return)$') {
                     $secIdx = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
-                    $selRow = if ($useTableView) { [int]$itemList.SelectedRow } else { [int]$itemList.SelectedItem }
+                    $selRow = [int](& $getItemRow)
                     if ($sections[$secIdx] -eq 'Tools' -and $script:ToolRowMap -and $script:ToolRowMap.ContainsKey($selRow)) {
                         $toolName = $script:ToolRowMap[$selRow]
                         $confirmed = $true
@@ -1868,8 +1927,8 @@ function Start-PaladwinTui {
                 if ($k -match '^(Esc|Escape)$|CursorLeft|LeftArrow|^Left$') {
                     $null = $navList.SetFocus(); & $markHandled $key
                 } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
-                    $lastIdx = if ($useTableView) { if ($itemList.Table) { $itemList.Table.Rows - 1 } else { -1 } } elseif ($itemList.Source) { $itemList.Source.Count - 1 } else { -1 }
-                    $curIdx = if ($useTableView) { [int]$itemList.SelectedRow } else { [int]$itemList.SelectedItem }
+                    $lastIdx = (& $getItemCount) - 1
+                    $curIdx = [int](& $getItemRow)
                     if ($lastIdx -ge 0 -and $curIdx -ge $lastIdx) {
                         $null = $btnRefresh.SetFocus(); & $markHandled $key
                     }
