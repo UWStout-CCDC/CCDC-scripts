@@ -44,6 +44,32 @@ foreach ($moduleName in @('Shed.Core.psm1', 'Shed.Monitor.psm1', 'Shed.Hardening
 
 $script:Workspace = Get-PaladwinWorkspace
 
+function Get-SuggestedInternalCidr {
+    param([string[]]$IPv4Addresses)
+    foreach ($entry in @($IPv4Addresses)) {
+        if (-not $entry -or $entry -notmatch '^([^/\s]+)/(\d{1,2})$') { continue }
+        $ipText = $Matches[1]
+        $prefix = [int]$Matches[2]
+        $ip = $null
+        if (-not [ipaddress]::TryParse($ipText, [ref]$ip) -or $ip.AddressFamily -ne 'InterNetwork') { continue }
+        if ($ipText -like '127.*' -or $ipText -like '169.254.*') { continue }
+        if ($prefix -lt 8 -or $prefix -gt 32) { continue }
+        $snappedPrefix = if ($prefix -ge 24) { 24 } elseif ($prefix -ge 16) { 16 } else { 8 }
+        $octets = $ip.GetAddressBytes()
+        $netIp = switch ($snappedPrefix) {
+            24 { "$($octets[0]).$($octets[1]).$($octets[2]).0" }
+            16 { "$($octets[0]).$($octets[1]).0.0" }
+            8  { "$($octets[0]).0.0.0" }
+        }
+        return [PSCustomObject]@{
+            Cidr     = "$netIp/$snappedPrefix"
+            Source   = $entry
+            Adjusted = ($prefix -ne $snappedPrefix)
+        }
+    }
+    return $null
+}
+
 function Read-PaladwinSessionContext {
     param(
         [Parameter(Mandatory = $true)]$HostProfile,
@@ -53,40 +79,97 @@ function Read-PaladwinSessionContext {
         [object]$SavedConfig,
         [switch]$SkipPrompts
     )
-    Write-Host "`n== Paladwin Startup Configuration ==" -ForegroundColor Cyan
-    Write-Host "Host   : $($HostProfile.HostName)"
-    Write-Host "Role   : $($HostProfile.Profile)"
-    Write-Host "IPv4   : $($HostProfile.IPv4Addresses -join ', ')"
-
-    $cidr = if ($PresetCidr) { $PresetCidr } elseif ($SavedConfig -and $SavedConfig.InternalCidr) { $SavedConfig.InternalCidr } else { $null }
-    while ($true) {
-        if (-not $cidr) {
-            $cidr = (Read-Host 'Internal IPv4 network in CIDR notation (/8, /16, /24, e.g. 172.20.240.0/24)').Trim()
-        }
-        try {
-            $null = Resolve-PaladwinNetworkCidr $cidr
-            break
-        } catch {
-            Write-Host $_ -ForegroundColor Yellow
-            $cidr = $null
-        }
+    $detected = Get-SuggestedInternalCidr -IPv4Addresses $HostProfile.IPv4Addresses
+    $cidr = if ($PresetCidr) {
+        $PresetCidr
+    } elseif ($SavedConfig -and $SavedConfig.InternalCidr) {
+        $SavedConfig.InternalCidr
+    } elseif ($detected) {
+        $detected.Cidr
+    } else {
+        ''
     }
 
-    $domain = if ($PresetDomain) { $PresetDomain } elseif ($SavedConfig -and $SavedConfig.DomainName) { $SavedConfig.DomainName } else { $null }
-    $suggested = if ($HostProfile.Domain) { $HostProfile.Domain.ToLowerInvariant() } else { '' }
-    if (-not $domain) {
-        if ($SkipPrompts -and $suggested) {
-            $domain = $suggested
+    $suggestedDomain = if ($HostProfile.Domain) { $HostProfile.Domain.ToLowerInvariant() } else { '' }
+    $domain = if ($PresetDomain) {
+        $PresetDomain
+    } elseif ($SavedConfig -and $SavedConfig.DomainName) {
+        $SavedConfig.DomainName
+    } else {
+        $suggestedDomain
+    }
+
+    $web = if ($PresetWebUrl) {
+        $PresetWebUrl
+    } elseif ($SavedConfig -and $SavedConfig.WebProbeUrl) {
+        $SavedConfig.WebProbeUrl
+    } else {
+        ''
+    }
+
+    $needsEdit = $false
+    if (-not $SkipPrompts) {
+        $cidrDisplay = if ($cidr) {
+            if ($detected -and $detected.Adjusted -and -not $PresetCidr -and -not ($SavedConfig -and $SavedConfig.InternalCidr)) {
+                "$cidr (adjusted from $($detected.Source))"
+            } else {
+                $cidr
+            }
         } else {
-            $prompt = if ($suggested) { "AD DNS domain (Enter = $suggested)" } else { 'AD DNS domain' }
-            $ans = (Read-Host $prompt).Trim()
-            $domain = if ($ans) { $ans } else { $suggested }
+            '(not detected)'
+        }
+        Write-Host "`n== Paladwin Startup Configuration (Auto-Detected) ==" -ForegroundColor Cyan
+        Write-Host "  Host   : $($HostProfile.HostName) ($($HostProfile.Profile))"
+        Write-Host "  IPv4   : $(if ($HostProfile.IPv4Addresses) { $HostProfile.IPv4Addresses -join ', ' } else { '(none)' })"
+        Write-Host "  CIDR   : $cidrDisplay"
+        Write-Host "  Domain : $(if ($domain) { $domain } else { '(not detected)' })"
+        Write-Host "  Probe  : $(if ($web) { $web } else { '(none)' })"
+
+        if ($cidr -and $domain) {
+            $confirm = (Read-Host "`nDo these look correct? [Y/n] (Enter = Y)").Trim().ToUpperInvariant()
+            $needsEdit = $confirm -in @('N', 'NO')
+        } else {
+            Write-Host "`nSome required values could not be auto-detected; please confirm below." -ForegroundColor Yellow
+            $needsEdit = $true
         }
     }
 
-    $web = if ($PresetWebUrl) { $PresetWebUrl } elseif ($SavedConfig -and $SavedConfig.WebProbeUrl) { $SavedConfig.WebProbeUrl } else { '' }
-    if (-not $SkipPrompts -and -not $PresetCidr -and -not $web) {
-        $web = (Read-Host 'Optional connectivity probe URL (e.g. https://example.com; blank skips)').Trim()
+    if ($needsEdit) {
+        while ($true) {
+            $cidrPrompt = if ($cidr) { "Internal IPv4 CIDR [/8, /16, /24] (Enter = $cidr)" } else { 'Internal IPv4 network in CIDR notation (/8, /16, /24, e.g. 172.20.240.0/24)' }
+            $ans = (Read-Host $cidrPrompt).Trim()
+            $candidate = if ($ans) { $ans } else { $cidr }
+            try {
+                $null = Resolve-PaladwinNetworkCidr $candidate
+                $cidr = $candidate
+                break
+            } catch {
+                Write-Host $_ -ForegroundColor Yellow
+                $cidr = ''
+            }
+        }
+
+        $domPrompt = if ($domain) { "AD DNS domain (Enter = $domain)" } else { 'AD DNS domain' }
+        $domAns = (Read-Host $domPrompt).Trim()
+        if ($domAns) { $domain = $domAns }
+
+        $webPrompt = if ($web) { "Optional connectivity probe URL (Enter = $web, '-' clears)" } else { 'Optional connectivity probe URL (e.g. https://example.com; blank skips)' }
+        $webAns = (Read-Host $webPrompt).Trim()
+        if ($webAns -eq '-') { $web = '' } elseif ($webAns) { $web = $webAns }
+    } else {
+        # Ensure auto-detected/saved CIDR is still valid before proceeding.
+        while ($true) {
+            if (-not $cidr) {
+                $cidr = (Read-Host 'Internal IPv4 network in CIDR notation (/8, /16, /24, e.g. 172.20.240.0/24)').Trim()
+            }
+            try {
+                $null = Resolve-PaladwinNetworkCidr $cidr
+                break
+            } catch {
+                Write-Host $_ -ForegroundColor Yellow
+                $cidr = ''
+            }
+        }
     }
 
     New-PaladwinSessionContext -HostProfile $HostProfile -InternalCidr $cidr -DomainName $domain -WebProbeUrl $web
@@ -695,6 +778,12 @@ function Start-PaladwinConsoleFallback {
     $state = $InitialState
     $dirty = $true
     $lastPollUi = [DateTimeOffset]::UtcNow
+    $lastWinW = -1
+    $lastWinH = -1
+    try {
+        $lastWinW = [Console]::WindowWidth
+        $lastWinH = [Console]::WindowHeight
+    } catch {}
 
     $getMonSig = {
         param($s)
@@ -705,6 +794,16 @@ function Start-PaladwinConsoleFallback {
     $lastMonSig = & $getMonSig $state
 
     while ($true) {
+        try {
+            $currWinW = [Console]::WindowWidth
+            $currWinH = [Console]::WindowHeight
+            if ($currWinW -ne $lastWinW -or $currWinH -ne $lastWinH) {
+                $lastWinW = $currWinW
+                $lastWinH = $currWinH
+                $dirty = $true
+            }
+        } catch {}
+
         if (([DateTimeOffset]::UtcNow - $lastPollUi).TotalMilliseconds -ge 1500) {
             Update-MonitorState -State $MonitorState
             Update-PaladwinStateMonitorOnly -State $state -MonitorState $MonitorState
@@ -720,7 +819,7 @@ function Start-PaladwinConsoleFallback {
             $dirty = $false
             $w = 108; $h = 32
             try {
-                $w = [Math]::Max(80, [Math]::Min(160, [Console]::WindowWidth - 1))
+                $w = [Math]::Max(80, [Console]::WindowWidth - 1)
                 $h = [Math]::Max(24, [Console]::WindowHeight - 1)
                 [Console]::BackgroundColor = [ConsoleColor]::Black
                 [Console]::ForegroundColor = [ConsoleColor]::White
@@ -895,26 +994,41 @@ function Start-PaladwinTui {
         $window.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $window.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
 
-        # Sync driver screen size with the actual console window (fixes small top-left box on Windows conhost).
+        # Sync driver screen size with the actual console window (startup + live resize polling for Windows conhost).
         $winCols = 0; $winRows = 0
-        try {
-            $winCols = [Console]::WindowWidth
-            $winRows = [Console]::WindowHeight
-            if ($app.Driver -and $winCols -gt 0 -and $winRows -gt 0) {
-                if ($app.Driver.PSObject.Methods['SetScreenSize']) {
-                    $app.Driver.SetScreenSize($winCols, $winRows)
-                } elseif ($app.Driver.PSObject.Properties['Cols'] -and $app.Driver.PSObject.Properties['Rows']) {
-                    if ($app.Driver.Cols -lt $winCols -or $app.Driver.Rows -lt $winRows) {
-                        $sizeType = 'System.Drawing.Size' -as [type]
-                        if ($sizeType -and $app.PSObject.Properties['Screen']) {
-                            $rectType = 'System.Drawing.Rectangle' -as [type]
-                            if ($rectType) { $app.Screen = $rectType::new(0, 0, $winCols, $winRows) }
-                        }
+        $script:LastTuiCols = -1
+        $script:LastTuiRows = -1
+        $resizeTimerToken = $null
+        $syncScreenSize = {
+            param([switch]$Force)
+            try {
+                $cols = [Console]::WindowWidth
+                $rows = [Console]::WindowHeight
+                if ($cols -le 0 -or $rows -le 0) { return }
+                if (-not $Force -and $cols -eq $script:LastTuiCols -and $rows -eq $script:LastTuiRows) { return }
+                $script:LastTuiCols = $cols
+                $script:LastTuiRows = $rows
+                $script:CurrentWinCols = $cols
+                $script:CurrentWinRows = $rows
+
+                if ($app.Driver) {
+                    if ($app.Driver.PSObject.Methods['SetScreenSize']) {
+                        $app.Driver.SetScreenSize($cols, $rows)
+                    } elseif ($app.PSObject.Properties['Screen']) {
+                        $rectType = 'System.Drawing.Rectangle' -as [type]
+                        if ($rectType) { $app.Screen = $rectType::new(0, 0, $cols, $rows) }
                     }
+                    if ($app.Driver.PSObject.Methods['ClearContents']) { $app.Driver.ClearContents() }
+                    elseif ($app.Driver.PSObject.Methods['Refresh']) { $app.Driver.Refresh() }
                 }
-            }
-            if ($app.PSObject.Methods['LayoutAndDraw']) { $app.LayoutAndDraw() }
-        } catch {}
+                if ($window.PSObject.Methods['SetNeedsLayout']) { $window.SetNeedsLayout() }
+                if ($window.PSObject.Methods['SetNeedsDraw']) { $window.SetNeedsDraw() }
+                if ($app.PSObject.Methods['LayoutAndDraw']) { $app.LayoutAndDraw() }
+            } catch {}
+        }
+        & $syncScreenSize -Force
+        $winCols = if ($script:LastTuiCols -gt 0) { $script:LastTuiCols } else { 0 }
+        $winRows = if ($script:LastTuiRows -gt 0) { $script:LastTuiRows } else { 0 }
 
         # Replace Unicode button bracket/shadow glyphs with ASCII so Windows Server conhost never shows [?] boxes.
         try {
@@ -996,16 +1110,15 @@ function Start-PaladwinTui {
         $statusLabel = [Terminal.Gui.Views.Label]::new()
         $statusLabel.X = 0; $statusLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(2)
         $statusLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
-        $screenInfo = if ($app.PSObject.Properties['Screen']) { "$($app.Screen.Width)x$($app.Screen.Height)" } elseif ($app.Driver -and $app.Driver.PSObject.Properties['Cols']) { "$($app.Driver.Cols)x$($app.Driver.Rows)" } else { "${winCols}x${winRows}" }
-        $statusLabel.Text = "Ready | Console=${winCols}x${winRows} | Screen=$screenInfo | Workspace: $($script:Workspace.BaseDirectory)"
+        $statusLabel.Text = ''
 
         $btnRefresh = [Terminal.Gui.Views.Button]::new(); $btnRefresh.Text = 'Refresh'; $btnRefresh.X = 0; $btnRefresh.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnDnsBackup = [Terminal.Gui.Views.Button]::new(); $btnDnsBackup.Text = 'DNS Bkup'; $btnDnsBackup.X = 13; $btnDnsBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnWinRmBackup = [Terminal.Gui.Views.Button]::new(); $btnWinRmBackup.Text = 'WinRM Bkup'; $btnWinRmBackup.X = 27; $btnWinRmBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnAudit = [Terminal.Gui.Views.Button]::new(); $btnAudit.Text = 'AuditPol'; $btnAudit.X = 43; $btnAudit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 57; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 69; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $shadowType = 'Terminal.Gui.Views.ShadowStyle' -as [type]
+        $btnDnsBackup = [Terminal.Gui.Views.Button]::new(); $btnDnsBackup.Text = 'DNS Bkup'; $btnDnsBackup.X = 14; $btnDnsBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnWinRmBackup = [Terminal.Gui.Views.Button]::new(); $btnWinRmBackup.Text = 'WinRM Bkup'; $btnWinRmBackup.X = 29; $btnWinRmBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnAudit = [Terminal.Gui.Views.Button]::new(); $btnAudit.Text = 'AuditPol'; $btnAudit.X = 46; $btnAudit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 61; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 74; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $shadowType = ('Terminal.Gui.ViewBase.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Views.ShadowStyle' -as [type])
         foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)) {
             if ($shadowType -and $b.PSObject.Properties['ShadowStyle']) {
                 try { $b.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
@@ -1082,7 +1195,7 @@ function Start-PaladwinTui {
                 & $setViewScheme $btnQuit $quitScheme
             }
         } catch {
-            $statusLabel.Text = "$($statusLabel.Text) | theme fallback: $($_.Exception.Message)"
+            $statusLabel.Text = "Theme error (L$($_.InvocationInfo.ScriptLineNumber)): $($_.Exception.Message)"
         }
 
         $updateNavBadges = {
@@ -1254,8 +1367,22 @@ function Start-PaladwinTui {
         & $updateNavBadges
         & $renderView
         $null = $window.Add($navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+
+        # Poll console dimensions every 300 ms on the UI thread so resizing works even when Windows conhost drops resize events.
+        try {
+            if ($app.PSObject.Methods['AddTimeout']) {
+                $resizeTimerToken = $app.AddTimeout([TimeSpan]::FromMilliseconds(300), [Func[bool]] {
+                    & $syncScreenSize
+                    return $true
+                })
+            }
+        } catch {}
+
         $app.Run($window)
     } finally {
+        if ($null -ne $resizeTimerToken) {
+            try { $null = $app.RemoveTimeout($resizeTimerToken) } catch {}
+        }
         $app.Dispose()
     }
 }
