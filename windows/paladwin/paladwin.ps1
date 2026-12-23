@@ -935,13 +935,16 @@ function Get-SectionSummaryCard {
         }
         'Hardening' {
             $hd = $State.Hardening
-            $svcBad = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
+            $svcBad = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running' -and $_.Name -ne 'TermService') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
             $rt = if ($hd -and $hd.Defender) { $hd.Defender.RealTimeEnabled } else { $null }
+            $sigAge = if ($hd -and $hd.Defender -and $null -ne $hd.Defender.AntivirusSigAge) { [int]$hd.Defender.AntivirusSigAge } else { $null }
             $excl = if ($hd) { @($hd.Exclusions).Count } else { 0 }
-            $tone = if ($rt -eq $false) { 'Fail' } elseif ($svcBad -gt 0 -or $excl -gt 0) { 'Warn' } else { 'Ok' }
+            $lockDisabled = [bool]($hd -and $hd.SecurityPolicy -and $hd.SecurityPolicy.ContainsKey('System Access/LockoutBadCount') -and [int]$hd.SecurityPolicy['System Access/LockoutBadCount'] -eq 0)
+            $tone = if ($rt -eq $false -or ($null -ne $sigAge -and $sigAge -gt 7) -or $lockDisabled) { 'Fail' } elseif ($svcBad -gt 0 -or $excl -gt 0) { 'Warn' } else { 'Ok' }
+            $sigText = if ($null -eq $sigAge) { 'n/a' } else { "${sigAge}d old" }
             [PSCustomObject]@{ Title = 'Hardening Overview'; Tone = $tone; Lines = @(
-                "Defender : RT=$(if ($null -eq $rt) { 'n/a' } else { $rt }) | Exclusions: $excl"
-                "Services : $svcBad needing attention | Policy entries: $(if ($hd -and $hd.SecurityPolicy) { $hd.SecurityPolicy.Count } else { 0 })"
+                "Defender : RT=$(if ($null -eq $rt) { 'n/a' } else { $rt }) | Signatures: $sigText | Exclusions: $excl"
+                "Services : $svcBad needing attention | Lockout: $(if ($lockDisabled) { 'Disabled' } elseif ($hd -and $hd.SecurityPolicy -and $hd.SecurityPolicy.ContainsKey('System Access/LockoutBadCount')) { $hd.SecurityPolicy['System Access/LockoutBadCount'] } else { 'n/a' })"
             ) }
         }
         'Scraper' {
@@ -1237,54 +1240,137 @@ function Get-SectionLines {
         }
         'Hardening' {
             $hd = $State.Hardening
-            $lines = @('--- Windows Defender ---')
+            $attention = [Collections.Generic.List[string]]::new()
+            $defLines = [Collections.Generic.List[string]]::new()
             if ($hd -and $hd.Defender) {
                 $d = $hd.Defender
-                $lines += @(
-                    "  [$(if($d.RealTimeEnabled){'OK  '}else{'FAIL'})] Real-Time Protection : $($d.RealTimeEnabled) | BehaviorMonitor=$($d.BehaviorMonitor)"
-                    "  [$(if($d.PuaProtection -eq 1){'OK  '}else{'WARN'})] PUA Protection       : $($d.PuaProtection) | TamperProtected=$($d.TamperProtected) | SigAge=$($d.AntivirusSigAge)d"
-                )
+                $rtTag = if ($d.RealTimeEnabled) { 'OK  ' } else { 'FAIL' }
+                $bmTag = if ($d.BehaviorMonitor) { 'OK  ' } else { 'WARN' }
+                $puaTag = if ($d.PuaProtection -eq 1) { 'OK  ' } else { 'WARN' }
+                $puaTxt = switch ($d.PuaProtection) { 1 { 'Enabled' } 2 { 'Audit' } default { 'Off' } }
+                $tpTag = if ($d.TamperProtected) { 'OK  ' } else { 'WARN' }
+                $sigDays = if ($null -ne $d.AntivirusSigAge) { [int]$d.AntivirusSigAge } else { -1 }
+                $sigTag = if ($sigDays -lt 0) { 'WARN' } elseif ($sigDays -le 3) { 'OK  ' } elseif ($sigDays -le 7) { 'WARN' } else { 'FAIL' }
+                $sigTxt = if ($sigDays -lt 0) { 'Unknown' } else { "$sigDays days old" }
+
+                $defLines.Add("  [$rtTag] Real-time protection   : $($d.RealTimeEnabled)")
+                $defLines.Add("  [$bmTag] Behavior monitoring    : $($d.BehaviorMonitor)")
+                $defLines.Add("  [$sigTag] Defender signatures    : $sigTxt")
+                $defLines.Add("  [$tpTag] Tamper protection      : $(if ($d.TamperProtected) { 'On' } else { 'Off' })")
+                $defLines.Add("  [$puaTag] PUA protection         : $puaTxt")
+
+                if ($rtTag -ne 'OK  ') { $attention.Add("  [$rtTag] Real-time protection   : Off") }
+                if ($sigTag -ne 'OK  ') { $attention.Add("  [$sigTag] Defender signatures    : $sigTxt") }
+                if ($tpTag -ne 'OK  ') { $attention.Add("  [$tpTag] Tamper protection      : Off") }
+                if ($puaTag -ne 'OK  ') { $attention.Add("  [$puaTag] PUA protection         : $puaTxt") }
+                if ($bmTag -ne 'OK  ') { $attention.Add("  [$bmTag] Behavior monitoring    : Off") }
             } elseif ($hd -and $hd.DefenderError) {
-                $lines += "  [WARN] Defender status unavailable: $($hd.DefenderError)"
+                $msg = "  [WARN] Defender status        : Unavailable ($($hd.DefenderError))"
+                $defLines.Add($msg)
+                $attention.Add($msg)
             } else {
-                $lines += '  Defender status not collected.'
+                $defLines.Add('  Defender status not collected.')
             }
-            $lines += @('', '--- Defender Exclusions ---')
-            if ($hd -and $hd.ExclusionsError) {
-                $lines += "  [WARN] Exclusions unavailable: $($hd.ExclusionsError)"
-            } elseif ($hd -and $hd.Exclusions.Count) {
-                $lines += @($hd.Exclusions | ForEach-Object { "  [WARN] [$($_.Type)] $($_.Value)" })
-            } else {
-                $lines += '  [OK  ] No Defender exclusions configured.'
-            }
-            $lines += @('', '--- Security Policy Highlights (secedit) ---')
+
+            $polLines = [Collections.Generic.List[string]]::new()
+            $policySpecs = @(
+                @{ Key = 'System Access/LockoutBadCount';     Label = 'Account lockout threshold' }
+                @{ Key = 'System Access/ResetLockoutCount';   Label = 'Lockout counter reset (min)' }
+                @{ Key = 'System Access/LockoutDuration';     Label = 'Lockout duration (min)' }
+                @{ Key = 'System Access/MinimumPasswordLength'; Label = 'Minimum password length' }
+                @{ Key = 'System Access/PasswordComplexity';  Label = 'Password complexity' }
+                @{ Key = 'Kerberos Policy/MaxTicketAge';      Label = 'Kerberos ticket lifetime (hr)' }
+                @{ Key = 'Kerberos Policy/MaxServiceAge';     Label = 'Kerberos service ticket (min)' }
+            )
             if ($hd -and $hd.SecurityPolicyErr) {
-                $lines += "  [WARN] Security policy unavailable: $($hd.SecurityPolicyErr)"
+                $msg = "  [WARN] Security policy        : Unavailable ($($hd.SecurityPolicyErr))"
+                $polLines.Add($msg)
+                $attention.Add($msg)
             } elseif ($hd -and $hd.SecurityPolicy.Count) {
-                foreach ($k in @('System Access/LockoutBadCount', 'System Access/ResetLockoutCount', 'System Access/LockoutDuration', 'System Access/MinimumPasswordLength', 'System Access/PasswordComplexity', 'Kerberos Policy/MaxTicketAge', 'Kerberos Policy/MaxServiceAge')) {
-                    if ($hd.SecurityPolicy.ContainsKey($k)) {
-                        $lines += "  $($k.PadRight(36)) = $($hd.SecurityPolicy[$k])"
+                foreach ($spec in $policySpecs) {
+                    if (-not $hd.SecurityPolicy.ContainsKey($spec.Key)) { continue }
+                    $rawVal = [string]$hd.SecurityPolicy[$spec.Key]
+                    $numVal = 0
+                    $isNum = [int]::TryParse($rawVal.Trim(), [ref]$numVal)
+                    $pTag = 'OK  '; $pVal = $rawVal
+                    switch ($spec.Key) {
+                        'System Access/LockoutBadCount' {
+                            if ($isNum -and $numVal -eq 0) { $pTag = 'FAIL'; $pVal = 'Disabled (never locks out)' }
+                            elseif ($isNum -and $numVal -le 10) { $pTag = 'OK  '; $pVal = "$numVal attempts" }
+                            else { $pTag = 'WARN'; $pVal = "$rawVal attempts" }
+                        }
+                        'System Access/ResetLockoutCount' {
+                            if ($isNum -and $numVal -ge 15) { $pTag = 'OK  '; $pVal = "$numVal min" }
+                            else { $pTag = 'WARN'; $pVal = "$rawVal min" }
+                        }
+                        'System Access/LockoutDuration' {
+                            if ($isNum -and ($numVal -ge 15 -or $numVal -eq -1)) { $pTag = 'OK  '; $pVal = if ($numVal -eq -1) { 'Manual unlock' } else { "$numVal min" } }
+                            else { $pTag = 'WARN'; $pVal = "$rawVal min" }
+                        }
+                        'System Access/MinimumPasswordLength' {
+                            if ($isNum -and $numVal -ge 14) { $pTag = 'OK  '; $pVal = "$numVal chars" }
+                            elseif ($isNum -and $numVal -ge 10) { $pTag = 'WARN'; $pVal = "$numVal chars (target 14+)" }
+                            else { $pTag = 'FAIL'; $pVal = "$rawVal chars (weak)" }
+                        }
+                        'System Access/PasswordComplexity' {
+                            if ($isNum -and $numVal -eq 1) { $pTag = 'OK  '; $pVal = 'Enabled' }
+                            else { $pTag = 'FAIL'; $pVal = 'Disabled' }
+                        }
+                        'Kerberos Policy/MaxTicketAge' {
+                            if ($isNum -and $numVal -le 10 -and $numVal -gt 0) { $pTag = 'OK  '; $pVal = "$numVal hr" }
+                            else { $pTag = 'WARN'; $pVal = "$rawVal hr" }
+                        }
+                        'Kerberos Policy/MaxServiceAge' {
+                            if ($isNum -and $numVal -le 600 -and $numVal -gt 0) { $pTag = 'OK  '; $pVal = "$numVal min" }
+                            else { $pTag = 'WARN'; $pVal = "$rawVal min" }
+                        }
                     }
+                    $lineText = "  [$pTag] $($spec.Label.PadRight(29)) : $pVal"
+                    $polLines.Add($lineText)
+                    if ($pTag -ne 'OK  ') { $attention.Add($lineText) }
                 }
             } else {
-                $lines += '  No security policy snapshot loaded.'
+                $polLines.Add('  No security policy snapshot loaded.')
             }
-            $lines += @('', '--- Service Hardening Inventory ---')
+
+            $exclLines = [Collections.Generic.List[string]]::new()
+            if ($hd -and $hd.ExclusionsError) {
+                $exclLines.Add("  [WARN] Exclusions unavailable : $($hd.ExclusionsError)")
+            } elseif ($hd -and $hd.Exclusions.Count) {
+                foreach ($ex in $hd.Exclusions) {
+                    $exclLines.Add("  [WARN] [$($ex.Type)] $($ex.Value)")
+                }
+                $attention.Add("  [WARN] Defender exclusions    : $($hd.Exclusions.Count) configured")
+            } else {
+                $exclLines.Add('  [OK  ] No Defender exclusions configured.')
+            }
+
+            $svcLines = [Collections.Generic.List[string]]::new()
             $firstSvcGrp = $true
             foreach ($grp in @('Essential', 'RemoteAccess', 'BaseSurface')) {
                 $grpSvcs = @($State.Services | Where-Object Group -EQ $grp)
                 if (-not $grpSvcs.Count) { continue }
-                if (-not $firstSvcGrp) { $lines += '' }
+                if (-not $firstSvcGrp) { $svcLines.Add('') }
                 $firstSvcGrp = $false
-                $lines += "  [$grp]"
-                $lines += @($grpSvcs | ForEach-Object {
-                    $tag = if ($grp -eq 'Essential' -and $_.Status -ne 'Running' -and $_.Name -ne 'TermService') { 'WARN' }
-                           elseif ($grp -eq 'RemoteAccess' -and $_.Status -eq 'Running') { 'FAIL' }
-                           elseif ($grp -eq 'BaseSurface' -and $_.Status -eq 'Running') { 'WARN' }
+                $svcLines.Add("  [$grp]")
+                foreach ($sv in $grpSvcs) {
+                    $tag = if ($grp -eq 'Essential' -and $sv.Status -ne 'Running' -and $sv.Name -ne 'TermService') { 'WARN' }
+                           elseif ($grp -eq 'RemoteAccess' -and $sv.Status -eq 'Running') { 'FAIL' }
+                           elseif ($grp -eq 'BaseSurface' -and $sv.Status -eq 'Running') { 'WARN' }
                            else { 'OK  ' }
-                    "    [$tag] $($_.Name.PadRight(18)) : $($_.Status.PadRight(10)) ($($_.StartType))"
-                })
+                    $sText = "    [$tag] $($sv.Name.PadRight(18)) : $($sv.Status.PadRight(10)) ($($sv.StartType))"
+                    $svcLines.Add($sText)
+                    if ($tag -ne 'OK  ') { $attention.Add("  [$tag] Service $($sv.Name.PadRight(14)) : $($sv.Status) ($($sv.StartType))") }
+                }
             }
+
+            $failFirst = @($attention | Where-Object { $_ -match '\[FAIL\]' }) + @($attention | Where-Object { $_ -notmatch '\[FAIL\]' })
+            $lines = @('--- Needs Attention ---')
+            if ($failFirst.Count) { $lines += $failFirst } else { $lines += '  [OK  ] No hardening issues flagged.' }
+            $lines += @('', '--- Windows Defender ---') + $defLines.ToArray()
+            $lines += @('', '--- Security Policy ---') + $polLines.ToArray()
+            $lines += @('', '--- Defender Exclusions ---') + $exclLines.ToArray()
+            $lines += @('', '--- Service Hardening Inventory ---') + $svcLines.ToArray()
             $lines
         }
         'WinRM' {
@@ -1314,9 +1400,10 @@ function Get-SectionLines {
             ) + @(if ($winrmBackups.Count) { $winrmBackups | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No WinRM backups saved yet.' })
         }
         'Scraper' {
+            $sortedScr = @($State.Scraper | Sort-Object @{ Expression = { switch ($_.Severity) { 'HIGH' { 0 } 'WARN' { 1 } default { 2 } } } }, Category, Name)
             @('--- Scraping Findings ([S] Run Hotspot Scan) ---') +
-            @(if (@($State.Scraper).Count) {
-                $State.Scraper | ForEach-Object {
+            @(if ($sortedScr.Count) {
+                $sortedScr | ForEach-Object {
                     "  [{0,-6}] [{1,-21}] {2} | {3}" -f $_.Severity, $_.Category, $_.Name, $_.Path
                 }
             } else {
@@ -1339,15 +1426,26 @@ function Get-SectionLines {
         'Firewall' {
             $fv = $State.FirewallView
             $fwBackups = @($State.Backups | Where-Object Kind -EQ 'Firewall')
+            $sortedRules = @($fv.Rows | Sort-Object @{ Expression = {
+                if ($_.Flag -in @('SCORED_BLOCK', 'BLOCKS_SCORED')) { 0 }
+                elseif ($_.Flag -eq 'SCOPE_CONFLICT') { 1 }
+                else { 2 }
+            } }, DisplayName)
             @('--- Profiles ---') +
-            @($fv.Profiles | ForEach-Object { "  $($_.Name.PadRight(8)) : Enabled=$($_.Enabled) | In=$($_.DefaultInbound) | Out=$($_.DefaultOutbound)" }) +
+            @($fv.Profiles | ForEach-Object {
+                $pTag = if ($_.Enabled -and $_.DefaultInbound -eq 'Block') { 'OK  ' } else { 'FAIL' }
+                "  [$pTag] $($_.Name.PadRight(8)) : Enabled=$($_.Enabled) | In=$($_.DefaultInbound) | Out=$($_.DefaultOutbound)"
+            }) +
             @("  Summary  : $($fv.ScopeConflicts.Count) scope conflicts | $($fv.ScoredBlocks.Count) scored blocks | $($fv.EditableLegacy.Count) editable legacy") +
             @('', '--- Firewall Backups ([F] Restore Latest .wfw) ---') +
             @(if ($fwBackups.Count) { $fwBackups | Select-Object -First 5 | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No .wfw backups saved yet.' }) +
-            @('', '--- Active Rules ---') +
-            @($fv.Rows | ForEach-Object {
+            @('', '--- Active Rules (Issues First) ---') +
+            @($sortedRules | ForEach-Object {
+                $rTag = if ($_.Flag -in @('SCORED_BLOCK', 'BLOCKS_SCORED')) { '[FAIL] ' }
+                        elseif ($_.Flag -eq 'SCOPE_CONFLICT') { '[WARN] ' }
+                        else { '' }
                 $flagText = if ($_.Flag) { " [$($_.Flag)]" } else { '' }
-                "  $($_.Action.PadRight(5)) | $($_.Direction.PadRight(8)) | $($_.Category.PadRight(16)) | Port=$(([string]$_.LocalPort).PadRight(9)) | $($_.DisplayName)$flagText"
+                "  $rTag$($_.Action.PadRight(5)) | $($_.Direction.PadRight(8)) | $($_.Category.PadRight(16)) | Port=$(([string]$_.LocalPort).PadRight(9)) | $($_.DisplayName)$flagText"
             })
         }
         'Net & Queries' {
@@ -2252,9 +2350,9 @@ function Start-PaladwinTui {
                 & $setViewScheme $navFrame $frameScheme
                 & $setViewScheme $navList $menuScheme
                 & $setViewScheme $topLeft $frameScheme
-                & $setViewScheme $topLeftText $panelScheme
+                & $setViewScheme $topLeftText $itemsScheme
                 & $setViewScheme $topRight $frameScheme
-                & $setViewScheme $topRightText $panelScheme
+                & $setViewScheme $topRightText $itemsScheme
                 & $setViewScheme $secCardFrame $frameScheme
                 & $setViewScheme $secCardLabel $itemsScheme
                 & $setViewScheme $listBox $frameScheme
@@ -2264,7 +2362,7 @@ function Start-PaladwinTui {
                 foreach ($cl in $homeCardLabels) { & $setViewScheme $cl $itemsScheme }
                 & $setViewScheme $homeActFrame $frameScheme
                 & $setViewScheme $homeActLabel $itemsScheme
-                & $setViewScheme $statusLabel $statusScheme
+                & $setViewScheme $statusLabel $itemsScheme
                 & $setViewScheme $hotkeyLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnActions)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
@@ -2327,10 +2425,20 @@ function Start-PaladwinTui {
             ) -join "`n"
 
             if ($script:TuiSchemes -and $script:ApplyViewScheme) {
+                # Color roles: white outlines & neutral body text; orange reserved for banner/headers/focus/hotkeys;
+                # green/yellow/red strictly signal health & attention.
+                $dnsFailCnt = @($s.DnsProbes | Where-Object { -not $_.Passed }).Count
+                $fwIssueCnt = $s.FirewallView.ScopeConflicts.Count + $s.FirewallView.ScoredBlocks.Count
+                $apGapCnt = @($s.AuditPolicy | Where-Object { -not $_.Compliant }).Count
+
                 $leftFrameScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
-                $leftTextScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $leftTextScheme = if ($alerts.AdDown -or $alerts.DnsDown) { $script:TuiSchemes.Alert }
+                                  elseif ($dnsFailCnt -gt 0) { $script:TuiSchemes.Warn }
+                                  else { $script:TuiSchemes.Items }
                 $rightFrameScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
-                $rightTextScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Panel }
+                $rightTextScheme = if ($alerts.WinRmDown) { $script:TuiSchemes.Alert }
+                                   elseif ($fwIssueCnt -gt 0 -or $apGapCnt -gt 0) { $script:TuiSchemes.Warn }
+                                   else { $script:TuiSchemes.Items }
                 $metaScheme = if ($alerts.AnyDown) { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Base }
                 & $script:ApplyViewScheme $topLeft $leftFrameScheme
                 & $script:ApplyViewScheme $topLeftText $leftTextScheme
@@ -2342,7 +2450,7 @@ function Start-PaladwinTui {
                     & $script:ApplyViewScheme $statusLabel $script:TuiSchemes.Alert
                 } elseif ($statusLabel.Text.StartsWith('[ALERT]')) {
                     $statusLabel.Text = ''
-                    & $script:ApplyViewScheme $statusLabel $script:TuiSchemes.Status
+                    & $script:ApplyViewScheme $statusLabel $script:TuiSchemes.Items
                 }
             } elseif ($alerts.AnyDown) {
                 $statusLabel.Text = "[ALERT] $($alerts.BannerText)"
