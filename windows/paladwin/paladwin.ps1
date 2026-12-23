@@ -1963,7 +1963,7 @@ function Start-PaladwinTui {
         $statusLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $statusLabel.Text = ''
 
-        # Hotkey labels aligned directly above each button ([ Refresh ]..[ Net ]).
+        # Hotkey labels aligned directly above each button ([ Refresh ]..[ Actions ]).
         $hotkeyLabel = [Terminal.Gui.Views.Label]::new()
         $hotkeyLabel.X = 0; $hotkeyLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(2)
         $hotkeyLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
@@ -1977,7 +1977,7 @@ function Start-PaladwinTui {
             @{ Col = 42; Text = 'F9' }
             @{ Col = 54; Text = 'F10' }
             @{ Col = 65; Text = 'F11' }
-            @{ Col = 82; Text = 'F12:Actions' }
+            @{ Col = 75; Text = 'F12' }
         )) {
             for ($hi = 0; $hi -lt $hk.Text.Length; $hi++) {
                 $hotkeyBuf[$hk.Col + $hi] = $hk.Text[$hi]
@@ -2001,8 +2001,9 @@ function Start-PaladwinTui {
         $btnDefender = [Terminal.Gui.Views.Button]::new(); $btnDefender.Text = 'Defender'; $btnDefender.X = 37; $btnDefender.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnFirewall = [Terminal.Gui.Views.Button]::new(); $btnFirewall.Text = 'Firewall'; $btnFirewall.X = 50; $btnFirewall.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
         $btnNcpa     = [Terminal.Gui.Views.Button]::new(); $btnNcpa.Text     = 'Net';      $btnNcpa.X     = 63; $btnNcpa.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnQuit     = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text     = 'Quit';     $btnQuit.X     = 71; $btnQuit.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)) {
+        $btnActions  = [Terminal.Gui.Views.Button]::new(); $btnActions.Text  = 'Actions';  $btnActions.X  = 71; $btnActions.Y  = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnQuit     = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text     = 'Quit';     $btnQuit.X     = 83; $btnQuit.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnActions, $btnQuit)) {
             if ($shadowType -and $b.PSObject.Properties['ShadowStyle']) {
                 try { $b.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
             }
@@ -2167,7 +2168,7 @@ function Start-PaladwinTui {
                 & $setViewScheme $homeActLabel $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
                 & $setViewScheme $hotkeyLabel $statusScheme
-                foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa)) { & $setViewScheme $b $btnScheme }
+                foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnActions)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
             }
         } catch {
@@ -2361,17 +2362,24 @@ function Start-PaladwinTui {
                 }
             }.GetNewClosure()
         }
+        $null = & $bindEvent $btnActions @('Accepted', 'Accepting', 'Clicked') {
+            try {
+                if ($script:OpenActionsMenu) { & $script:OpenActionsMenu }
+            } catch {
+                $statusLabel.Text = "Actions menu failed: $($_.Exception.Message)"
+            }
+        }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
         # Keyboard-only navigation + F-key hotkeys:
-        # - F5 Refresh | F6 DNS (dnsmgmt.msc) | F7 ADUC | F8 GPO | F9 Defender | F10 Firewall (wf.msc) | F11 ncpa.cpl
+        # - F5 Refresh | F6 DNS (dnsmgmt.msc) | F7 ADUC | F8 GPO | F9 Defender | F10 Firewall (wf.msc) | F11 ncpa.cpl | F12 Actions
         # - Enter on a Tools row -> install selected tool
         # - RightArrow on Sections -> Items; LeftArrow on Items -> Sections
         # - DownArrow at bottom of Sections/Items -> Bottom button bar (Refresh)
         # - UpArrow on any bottom button -> Items; LeftArrow/RightArrow wraps across bottom buttons
         # - Esc from anywhere -> Sections
         try {
-            $buttons = @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
+            $buttons = @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnActions, $btnQuit)
             $getKeyName = {
                 param($KeyObj)
                 if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['KeyCode']) { [string]$KeyObj.KeyCode } else { [string]$KeyObj }
@@ -2595,6 +2603,8 @@ function Start-PaladwinTui {
                 }
             }
 
+            $script:OpenActionsMenu = $openActionsMenu
+
             $handleGlobalFKey = {
                 param([string]$KName)
                 if ($KName -eq 'F12') {
@@ -2793,7 +2803,7 @@ function Start-PaladwinTui {
 
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $secCardFrame, $listBox, $statusLabel, $hotkeyLabel, $btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
+        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $secCardFrame, $listBox, $statusLabel, $hotkeyLabel, $btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnActions, $btnQuit)
 
         $script:LastRenderedSection = ''
         $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
