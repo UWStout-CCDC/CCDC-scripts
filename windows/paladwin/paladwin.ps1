@@ -587,6 +587,107 @@ function Merge-BoxColumns {
     }
 }
 
+function Format-AsciiBar {
+    param([int]$Value, [int]$Total, [int]$Width = 5)
+    if ($Width -lt 2) { $Width = 2 }
+    if ($Total -le 0) { return '[' + ('-' * $Width) + ']' }
+    $clamped = [Math]::Max(0, [Math]::Min($Total, $Value))
+    $filled = [int][Math]::Round(($clamped / [double]$Total) * $Width)
+    return '[' + ('#' * $filled) + ('-' * ($Width - $filled)) + ']'
+}
+
+function Get-HomeCardData {
+    param([object]$State)
+    # Only the remaining modules not already covered by the persistent top two cards (AD & DNS, FW/WinRM/Audit).
+
+    # 1. Accounts & Groups
+    $ac = $State.Accounts
+    $uTot = if ($ac -and -not $ac.Error) { @($ac.Users).Count } else { 0 }
+    $uOn = if ($ac -and -not $ac.Error) { @($ac.Users | Where-Object Enabled).Count } else { 0 }
+    $gTot = if ($ac -and -not $ac.Error) { @($ac.Groups).Count } else { 0 }
+    $cleanCnt = if ($ac -and -not $ac.Error) { @($ac.CleanupPlan).Count } else { 0 }
+    $acLine1 = if ($ac -and -not $ac.Error) { "Users   : $uTot ($uOn on / $($uTot - $uOn) off)" }
+               elseif ($ac -and $ac.Error) { '[WARN] Accounts unavailable' }
+               else { 'Users   : n/a' }
+    $acLine2 = if ($ac -and -not $ac.Error) { "Groups  : $gTot total" } else { 'Groups  : n/a' }
+    $acLine3 = if ($cleanCnt -gt 0) { "[WARN] Cleanup: $cleanCnt privileged" } else { '[OK  ] Cleanup: 0 flagged' }
+    $acTone = if (($ac -and $ac.Error) -or $cleanCnt -gt 0) { 'Warn' } else { 'Ok' }
+
+    # 2. Hardening
+    $hd = $State.Hardening
+    $svcBad = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
+    $defRtOff = [bool]($hd -and $hd.Defender -and -not $hd.Defender.RealTimeEnabled)
+    $exclCnt = if ($hd) { @($hd.Exclusions).Count } else { 0 }
+    $hdLine1 = if ($hd -and $hd.Defender) {
+        $dTag = if ($defRtOff) { '[FAIL]' } else { '[OK  ]' }
+        "$dTag Defender RT=$($hd.Defender.RealTimeEnabled)"
+    } elseif ($hd -and $hd.DefenderError) {
+        '[WARN] Defender unavailable'
+    } else {
+        'Defender: n/a'
+    }
+    $hdLine2 = if ($hd -and $hd.Defender) {
+        $pTag = if ($exclCnt -gt 0 -or $hd.Defender.PuaProtection -ne 1) { '[WARN]' } else { '[OK  ]' }
+        "$pTag PUA=$($hd.Defender.PuaProtection) | Exclusions=$exclCnt"
+    } else {
+        "Exclusions : $exclCnt"
+    }
+    $hdLine3 = "$(if ($svcBad -gt 0) { '[WARN]' } else { '[OK  ]' }) Svc attention: $svcBad"
+    $hdTone = if ($defRtOff) { 'Fail' }
+              elseif ($svcBad -gt 0 -or $exclCnt -gt 0 -or ($hd -and $hd.DefenderError)) { 'Warn' }
+              else { 'Ok' }
+
+    # 3. Scraper & Tools
+    $scr = @($State.Scraper)
+    $scrHigh = @($scr | Where-Object Severity -EQ 'HIGH').Count
+    $scrWarn = @($scr | Where-Object Severity -EQ 'WARN').Count
+    $tools = @($State.Tools)
+    $toolsOk = @($tools | Where-Object Installed).Count
+    $fbs = @($State.Fallbacks)
+    $fbsOk = @($fbs | Where-Object Exists).Count
+    $stTag = if ($scrHigh -gt 0) { '[WARN]' } else { '[OK  ]' }
+    $stLine1 = "$stTag Scrape: $scrHigh HIGH | $scrWarn WARN"
+    $stLine2 = "Tools  : $(Format-AsciiBar $toolsOk $tools.Count 5) $toolsOk/$($tools.Count) inst."
+    $stLine3 = "Scripts: $(Format-AsciiBar $fbsOk $fbs.Count 4) $fbsOk/$($fbs.Count) ready"
+    $stTone = if ($scrHigh -gt 0 -or ($tools.Count -gt 0 -and $toolsOk -lt $tools.Count) -or ($fbs.Count -gt 0 -and $fbsOk -lt $fbs.Count)) { 'Warn' } else { 'Ok' }
+
+    # 4. Net & Backups
+    $hp = $State.HostProfile
+    $ap = @($State.AuditPolicy)
+    $apOk = @($ap | Where-Object Compliant).Count
+    $bkCnt = @($State.Backups).Count
+    $actCnt = @($State.RecentActions).Count
+    $nbLine1 = "Net    : $(@($hp.ListeningPorts).Count) listen | $($hp.ConnectionsCount) est."
+    $nbLine2 = "Audit  : $(Format-AsciiBar $apOk $ap.Count 5) $apOk/$($ap.Count) OK"
+    $nbLine3 = "Backups: $bkCnt saved | $actCnt actions"
+    $nbTone = if ($ap.Count -gt 0 -and $apOk -lt $ap.Count) { 'Warn' } else { 'Ok' }
+
+    @(
+        [PSCustomObject]@{ Title = 'Accounts & Groups'; Tone = $acTone; Lines = @($acLine1, $acLine2, $acLine3) }
+        [PSCustomObject]@{ Title = 'Hardening';         Tone = $hdTone; Lines = @($hdLine1, $hdLine2, $hdLine3) }
+        [PSCustomObject]@{ Title = 'Scraper & Tools';   Tone = $stTone; Lines = @($stLine1, $stLine2, $stLine3) }
+        [PSCustomObject]@{ Title = 'Net & Backups';     Tone = $nbTone; Lines = @($nbLine1, $nbLine2, $nbLine3) }
+    )
+}
+
+function Get-HomeActivityLines {
+    param([object]$State, [int]$Limit = 6)
+    $out = [Collections.Generic.List[string]]::new()
+    foreach ($a in @($State.MonitorActivity | Select-Object -First $Limit)) {
+        $out.Add("$($a.Time) [$($a.Severity)] $($a.Category): $($a.Summary)")
+    }
+    if ($out.Count -lt $Limit) {
+        $rem = $Limit - $out.Count
+        foreach ($ev in @($State.MonitorRows | Where-Object Section -EQ 'Events' | Select-Object -First $rem)) {
+            $out.Add("$($ev.Time) [$($ev.Status)] Events: $($ev.Summary)")
+        }
+    }
+    if (-not $out.Count) {
+        $out.Add('Monitoring active (RunspacePool max=2). Waiting for events or changes...')
+    }
+    return $out.ToArray()
+}
+
 function Get-RowTone {
     param([string]$Line)
     if ($Line -match '^\s*---\s|^\s+\[(Essential|RemoteAccess|BaseSurface)\]\s*$|^\s+\[(AD|DNS|WinRM|Firewall|Other)\]\s+\(\d+\)\s*$') { return 'Header' }
@@ -1043,15 +1144,30 @@ function Start-PaladwinConsoleFallback {
                 Clear-Host
             } catch {}
 
-            $hdr = " PALADWIN | $($state.HostProfile.HostName) ($($state.HostProfile.Profile)) | CIDR $($SessionContext.InternalCidr) | Updated $($state.CollectedUtc.Substring(11,8))Z "
             $extraHeaderH = 0
             if ($h -ge 28) {
-                foreach ($bLine in $script:PaladwinBanner) {
-                    Write-Host (Format-BoxText $bLine $w) -ForegroundColor DarkYellow
+                $bW = [int](($script:PaladwinBanner | Measure-Object -Property Length -Maximum).Maximum)
+                $mLines = @(
+                    "Host : $($state.HostProfile.HostName)"
+                    "Role : $($state.HostProfile.Profile)"
+                    "CIDR : $($SessionContext.InternalCidr)"
+                )
+                $mW = [int](($mLines | Measure-Object -Property Length -Maximum).Maximum)
+                $gap = 3
+                $totalW = $bW + $gap + $mW
+                $padLeft = [Math]::Max(0, [Math]::Floor(($w - $totalW) / 2))
+                $padStr = ' ' * $padLeft
+                for ($bi = 0; $bi -lt $script:PaladwinBanner.Count; $bi++) {
+                    $leftPart = $script:PaladwinBanner[$bi].PadRight($bW)
+                    $rightPart = if ($bi -ge 1 -and ($bi - 1) -lt $mLines.Count) { (' ' * $gap) + $mLines[$bi - 1] } else { '' }
+                    Write-Host (Format-BoxText ($padStr + $leftPart + $rightPart) $w) -ForegroundColor DarkYellow
                 }
-                $extraHeaderH = $script:PaladwinBanner.Count
+                # Replaces the old single-line header row (net +3 lines vs compact mode).
+                $extraHeaderH = $script:PaladwinBanner.Count - 1
+            } else {
+                $hdr = " PALADWIN | $($state.HostProfile.HostName) ($($state.HostProfile.Profile)) | CIDR $($SessionContext.InternalCidr) | Updated $($state.CollectedUtc.Substring(11,8))Z "
+                Write-Host (Format-BoxText $hdr $w) -ForegroundColor DarkYellow
             }
-            Write-Host (Format-BoxText $hdr $w) -ForegroundColor DarkYellow
             $fbAlerts = Get-ScoredServiceAlerts -State $state
             if ($fbAlerts.AnyDown) {
                 Write-Host (Format-BoxText " *** [FAIL] $($fbAlerts.BannerText) *** " $w) -ForegroundColor White -BackgroundColor Red
@@ -1064,48 +1180,38 @@ function Start-PaladwinConsoleFallback {
             if ($idx -eq 0) {
                 $colW = [Math]::Floor(($w - 2) / 2)
                 $ad = $state.AdInfo
-                $boxAd = New-BoxLines '2: AD (DS / CS / Backups)' @(
-                    $(if ($ad.Available) { "DS/CS : $($ad.Services.Count) services tracked" } else { $ad.Note })
-                    $(if ($ad.Available) { ($ad.Services | Select-Object -First 3 | ForEach-Object { "$($_.Name):$($_.Status)" }) -join '  ' } else { '' })
-                    $(if ($ad.Krbtgt) { "krbtgt: v$($ad.Krbtgt.Version) Repl=$($ad.Krbtgt.ReplicationReady)" } else { 'krbtgt: n/a' })
-                    "Backups: $(@($state.Backups | Where-Object { $_.Kind -in @('AD','Other') }).Count) AD/other"
-                ) $colW 4
-
-                $boxDns = New-BoxLines '3: DNS (Records & Probes)' @(
-                    $(if ($state.Dns) { "Zones : $($state.Dns.Zones.Count) | Fwd: $($state.Dns.Forwarders -join ', ')" } else { 'DNS role not installed' })
-                    "Probes: $(@($state.DnsProbes | Where-Object Passed).Count)/$($state.DnsProbes.Count) PASS"
-                    "Log   : $(if ($state.Dns -and $state.Dns.Logging) { "Queries=$($state.Dns.Logging.Queries) Ana=$($state.Dns.Logging.AnalyticalLogEnabled)" } else { 'n/a' })"
-                    "Backups: $(@($state.Backups | Where-Object Kind -EQ 'DNS').Count) DNS"
-                ) $colW 4
-
-                $wrm = $state.WinRm
-                $boxWinRm = New-BoxLines '4:WinRM | 5:Accts | 6:Hard' @(
-                    "WinRM : $($wrm.ServiceStatus) ($($wrm.ServiceStartType)) | CBT=$($wrm.CbtHardeningLevel)"
-                    "Accts : $(if ($state.Accounts -and -not $state.Accounts.Error) { "$($state.Accounts.Users.Count)u/$($state.Accounts.Groups.Count)g ($($state.Accounts.CleanupPlan.Count) flag)" } else { 'n/a' })"
-                    "Defend: $(if ($state.Hardening -and $state.Hardening.Defender) { "RT=$($state.Hardening.Defender.RealTimeEnabled) Excl=$($state.Hardening.Exclusions.Count)" } else { 'n/a' })"
-                    "Tools : $(@($state.Tools | Where-Object Installed).Count)/$($state.Tools.Count) inst | Scrape: $($state.Scraper.Count) | Scripts: $(@($state.Fallbacks | Where-Object Exists).Count)/4"
-                ) $colW 4
-
+                $boxAd = New-BoxLines 'AD & DNS' @(
+                    $(if ($ad.Available) { "AD  : $($ad.Services.Count) DS/CS svcs | Web=$($ad.AdcsWeb)" } else { "AD  : $($ad.Note)" })
+                    $(if ($state.Dns) { "DNS : $($state.Dns.Zones.Count) zones | Probes $(@($state.DnsProbes | Where-Object Passed).Count)/$($state.DnsProbes.Count) PASS" } else { 'DNS : Not installed' })
+                    "Net : $($state.HostProfile.ListeningPorts.Count) listen | $($state.HostProfile.ConnectionsCount) est."
+                ) $colW 3
                 $fv = $state.FirewallView
                 $apOk = @($state.AuditPolicy | Where-Object Compliant).Count
-                $boxFw = New-BoxLines '9:FW | 0:Net | -:Logs | =:Bkup' @(
-                    "FW    : $(@($fv.Profiles | Where-Object Enabled).Count)/$($fv.Profiles.Count) On | $($fv.ScopeConflicts.Count) conf | $($fv.ScoredBlocks.Count) blk"
-                    "Net   : $($state.HostProfile.ListeningPorts.Count) listen | $($state.HostProfile.ConnectionsCount) est. | Hosts=$($state.HostsOverrides.Count)"
-                    "Audit : $apOk/$($state.AuditPolicy.Count) AuditPol compliant"
-                    "Bkup  : $(@($state.Backups).Count) saved | $(@($state.RecentActions).Count) actions logged"
-                ) $colW 4
+                $boxFw = New-BoxLines 'FW, WinRM & Audit' @(
+                    "FW    : $($fv.ScopeConflicts.Count) conflicts | $($fv.ScoredBlocks.Count) blk"
+                    "WinRM : $($state.WinRm.ServiceStatus) | CBT=$($state.WinRm.CbtHardeningLevel)"
+                    "Audit : $apOk/$($state.AuditPolicy.Count) OK | Bkup: $(@($state.Backups).Count)"
+                ) $colW 3
+                foreach ($line in (Merge-BoxColumns $boxAd $boxFw)) { Write-Host $line -ForegroundColor DarkYellow }
 
-                $actH = [Math]::Max(4, $h - 17 - $extraHeaderH)
-                $actLines = if ($state.MonitorActivity.Count) {
-                    @($state.MonitorActivity | Select-Object -First $actH | ForEach-Object { "$($_.Time) [$($_.Severity)] $($_.Category): $($_.Summary)" })
-                } else {
-                    @('Monitoring active (RunspacePool max=2). Waiting for changes...')
+                $cards = @(Get-HomeCardData -State $state)
+                for ($ci = 0; $ci -lt $cards.Count; $ci += 2) {
+                    $lc = $cards[$ci]
+                    $rc = $cards[$ci + 1]
+                    $boxL = New-BoxLines $lc.Title $lc.Lines $colW 3
+                    $boxR = New-BoxLines $rc.Title $rc.Lines $colW 3
+                    $rowColor = if ($lc.Tone -eq 'Fail' -or $rc.Tone -eq 'Fail') { [ConsoleColor]::Red }
+                                elseif ($lc.Tone -eq 'Warn' -or $rc.Tone -eq 'Warn') { [ConsoleColor]::Yellow }
+                                else { [ConsoleColor]::White }
+                    foreach ($line in (Merge-BoxColumns $boxL $boxR)) { Write-Host $line -ForegroundColor $rowColor }
                 }
-                $boxAct = New-BoxLines 'Live Activity & Queries' $actLines $w $actH
 
-                foreach ($line in (Merge-BoxColumns $boxAd $boxDns)) { Write-Host $line -ForegroundColor White }
-                foreach ($line in (Merge-BoxColumns $boxWinRm $boxFw)) { Write-Host $line -ForegroundColor White }
-                foreach ($line in $boxAct) { Write-Host $line -ForegroundColor (Get-ConsoleLineColor $line) }
+                $actH = $h - 21 - $extraHeaderH
+                if ($actH -ge 4) {
+                    $actLines = @(Get-HomeActivityLines -State $state -Limit $actH)
+                    $boxAct = New-BoxLines 'Recent Events & Activity' $actLines $w $actH
+                    foreach ($line in $boxAct) { Write-Host $line -ForegroundColor (Get-ConsoleLineColor $line) }
+                }
             } else {
                 $allLines = @(Get-SectionLines -State $state -Section $sections[$idx])
                 $bodyH = [Math]::Max(8, $h - 7 - $extraHeaderH)
@@ -1239,10 +1345,31 @@ function Start-PaladwinTui {
         $script:CurrentState = $InitialState
 
         $window = [Terminal.Gui.Views.Window]::new()
-        $window.Title = "PALADWIN | $($script:CurrentState.HostProfile.HostName) ($($SessionContext.Profile) | $($SessionContext.InternalCidr))"
+        $window.Title = ''
         $window.X = 0; $window.Y = 0
         $window.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $window.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        # Remove outer window border/title line since the banner and Host/Role/CIDR occupy the top rows.
+        try {
+            $lineStyleType = ('Terminal.Gui.Drawing.LineStyle' -as [type]) ?? ('Terminal.Gui.ViewBase.LineStyle' -as [type]) ?? ('Terminal.Gui.LineStyle' -as [type])
+            if ($lineStyleType) {
+                $noneStyle = [Enum]::Parse($lineStyleType, 'None')
+                if ($window.PSObject.Properties['BorderStyle']) {
+                    $window.BorderStyle = $noneStyle
+                }
+                if ($window.PSObject.Properties['Border'] -and $window.Border) {
+                    if ($window.Border.PSObject.Properties['LineStyle']) {
+                        $window.Border.LineStyle = $noneStyle
+                    } elseif ($window.Border.PSObject.Properties['BorderStyle']) {
+                        $window.Border.BorderStyle = $noneStyle
+                    }
+                }
+            }
+            $thickType = ('Terminal.Gui.Drawing.Thickness' -as [type]) ?? ('Terminal.Gui.ViewBase.Thickness' -as [type]) ?? ('Terminal.Gui.Thickness' -as [type])
+            if ($thickType -and $window.PSObject.Properties['Border'] -and $window.Border -and $window.Border.PSObject.Properties['Thickness']) {
+                $window.Border.Thickness = $thickType::new(0)
+            }
+        } catch {}
 
         # Sync driver screen size with the actual console window (startup + live resize polling for Windows conhost).
         $winCols = 0; $winRows = 0
@@ -1305,29 +1432,54 @@ function Start-PaladwinTui {
             }
         } catch {}
 
+        $bannerWidth = [int](($script:PaladwinBanner | Measure-Object -Property Length -Maximum).Maximum)
+        $bannerGap = 3
+        $initMetaLines = @(
+            "Host : $($script:CurrentState.HostProfile.HostName)"
+            "Role : $($SessionContext.Profile)"
+            "CIDR : $($SessionContext.InternalCidr)"
+        )
+        $initMetaWidth = [int](($initMetaLines | Measure-Object -Property Length -Maximum).Maximum)
+
         $bannerFrame = [Terminal.Gui.ViewBase.View]::new()
         $bannerFrame.X = 0; $bannerFrame.Y = 0
         $bannerFrame.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $bannerFrame.Height = 4
         $bannerFrame.CanFocus = $false
 
+        $bannerGroup = [Terminal.Gui.ViewBase.View]::new()
+        $bannerGroup.X = [Terminal.Gui.ViewBase.Pos]::Center()
+        $bannerGroup.Y = 0
+        $bannerGroup.Width = $bannerWidth + $bannerGap + $initMetaWidth
+        $bannerGroup.Height = 4
+        $bannerGroup.CanFocus = $false
+
         $bannerLabel = [Terminal.Gui.Views.Label]::new()
-        $bannerLabel.X = 1; $bannerLabel.Y = 0
-        $bannerLabel.Width = 49; $bannerLabel.Height = 4
+        $bannerLabel.X = 0; $bannerLabel.Y = 0
+        $bannerLabel.Width = $bannerWidth; $bannerLabel.Height = 4
         $bannerLabel.CanFocus = $false
         $bannerLabel.Text = ($script:PaladwinBanner -join "`n")
 
+        # Y=1 vertically centers the 3 metadata lines against the 3 main rows of the 4-line ASCII banner.
         $bannerMeta = [Terminal.Gui.Views.Label]::new()
-        $bannerMeta.X = 52; $bannerMeta.Y = 0
-        $bannerMeta.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
-        $bannerMeta.Height = 3
+        $bannerMeta.X = $bannerWidth + $bannerGap; $bannerMeta.Y = 1
+        $bannerMeta.Width = $initMetaWidth; $bannerMeta.Height = 3
         $bannerMeta.CanFocus = $false
-        $bannerMeta.Text = @(
-            "Host : $($script:CurrentState.HostProfile.HostName)"
-            "Role : $($SessionContext.Profile)"
-            "CIDR : $($SessionContext.InternalCidr)"
-        ) -join "`n"
-        $null = $bannerFrame.Add($bannerLabel, $bannerMeta)
+        $bannerMeta.Text = ($initMetaLines -join "`n")
+        $null = $bannerGroup.Add($bannerLabel, $bannerMeta)
+        $null = $bannerFrame.Add($bannerGroup)
+
+        $updateBannerLayout = {
+            param([string[]]$MetaLines)
+            $maxMeta = [int](($MetaLines | Measure-Object -Property Length -Maximum).Maximum)
+            if ($maxMeta -lt 1) { $maxMeta = 1 }
+            $maxTotal = if ($script:LastTuiCols -gt 0) { $script:LastTuiCols } else { 120 }
+            $fitMeta = [Math]::Min($maxMeta, [Math]::Max(16, $maxTotal - $bannerWidth - $bannerGap))
+            $bannerMeta.Width = $fitMeta
+            $bannerMeta.Text = ($MetaLines -join "`n")
+            $bannerGroup.Width = $bannerWidth + $bannerGap + $fitMeta
+            if ($bannerFrame.PSObject.Methods['SetNeedsLayout']) { $bannerFrame.SetNeedsLayout() }
+        }
 
         $navFrame = [Terminal.Gui.Views.FrameView]::new()
         $navFrame.Title = 'Sections'
@@ -1368,6 +1520,70 @@ function Start-PaladwinTui {
         $topRightText.Width = [Terminal.Gui.ViewBase.Dim]::Fill(); $topRightText.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         $null = $topRight.Add($topRightText)
         $null = $topRow.Add($topLeft, $topRight)
+
+        $homeGrid = [Terminal.Gui.ViewBase.View]::new()
+        $homeGrid.X = 26; $homeGrid.Y = 11
+        $homeGrid.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $homeGrid.Height = [Terminal.Gui.ViewBase.Dim]::Fill(3)
+        $homeGrid.CanFocus = $false
+
+        $homeCardFrames = @()
+        $homeCardLabels = @()
+        $homeCardRows = @()
+        # 2x2 grid for remaining modules (Accounts & Groups, Hardening, Scraper & Tools, Net & Backups) — no dupes of top cards.
+        for ($ri = 0; $ri -lt 2; $ri++) {
+            $rowView = [Terminal.Gui.ViewBase.View]::new()
+            $rowView.X = 0
+            $rowView.Y = if ($ri -eq 0) { 0 } else { [Terminal.Gui.ViewBase.Pos]::Bottom($homeCardRows[$ri - 1]) }
+            $rowView.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $rowView.Height = 5
+            $rowView.CanFocus = $false
+            $homeCardRows += $rowView
+
+            $leftCard = [Terminal.Gui.Views.FrameView]::new()
+            $leftCard.X = 0; $leftCard.Y = 0
+            $leftCard.Width = [Terminal.Gui.ViewBase.Dim]::Percent(50)
+            $leftCard.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $leftCard.CanFocus = $false
+            $leftLbl = [Terminal.Gui.Views.Label]::new()
+            $leftLbl.X = 0; $leftLbl.Y = 0
+            $leftLbl.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $leftLbl.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $leftLbl.CanFocus = $false
+            $null = $leftCard.Add($leftLbl)
+
+            $rightCard = [Terminal.Gui.Views.FrameView]::new()
+            $rightCard.X = [Terminal.Gui.ViewBase.Pos]::Right($leftCard); $rightCard.Y = 0
+            $rightCard.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $rightCard.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $rightCard.CanFocus = $false
+            $rightLbl = [Terminal.Gui.Views.Label]::new()
+            $rightLbl.X = 0; $rightLbl.Y = 0
+            $rightLbl.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $rightLbl.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+            $rightLbl.CanFocus = $false
+            $null = $rightCard.Add($rightLbl)
+
+            $null = $rowView.Add($leftCard, $rightCard)
+            $null = $homeGrid.Add($rowView)
+            $homeCardFrames += @($leftCard, $rightCard)
+            $homeCardLabels += @($leftLbl, $rightLbl)
+        }
+
+        $homeActFrame = [Terminal.Gui.Views.FrameView]::new()
+        $homeActFrame.Title = 'Recent Events & Activity'
+        $homeActFrame.X = 0
+        $homeActFrame.Y = [Terminal.Gui.ViewBase.Pos]::Bottom($homeCardRows[1])
+        $homeActFrame.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $homeActFrame.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $homeActFrame.CanFocus = $false
+        $homeActLabel = [Terminal.Gui.Views.Label]::new()
+        $homeActLabel.X = 0; $homeActLabel.Y = 0
+        $homeActLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $homeActLabel.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $homeActLabel.CanFocus = $false
+        $null = $homeActFrame.Add($homeActLabel)
+        $null = $homeGrid.Add($homeActFrame)
 
         $listBox = [Terminal.Gui.Views.FrameView]::new()
         $listBox.Title = 'Items'
@@ -1582,10 +1798,13 @@ function Start-PaladwinTui {
                     'Header' = (& $mkScheme (& $mkAttr 'Orange' 'Black')        (& $mkAttr 'Black' 'Orange')        (& $mkAttr 'Orange' 'Black')        (& $mkAttr 'Black' 'Orange'))
                     'Normal' = $itemsScheme
                 }
+                $warnScheme   = & $mkScheme (& $mkAttr 'BrightYellow' 'Black') (& $mkAttr 'Black' 'BrightYellow') (& $mkAttr 'BrightYellow' 'Black')      (& $mkAttr 'Black' 'BrightYellow')
                 $script:TuiSchemes = @{
                     Frame  = $frameScheme
                     Panel  = $panelScheme
                     Base   = $baseScheme
+                    Items  = $itemsScheme
+                    Warn   = $warnScheme
                     Status = $statusScheme
                     Alert  = $alertScheme
                     Rows   = $rowSchemes
@@ -1620,6 +1839,7 @@ function Start-PaladwinTui {
 
                 & $setViewScheme $window $baseScheme
                 & $setViewScheme $bannerFrame $baseScheme
+                & $setViewScheme $bannerGroup $baseScheme
                 & $setViewScheme $bannerLabel $panelScheme
                 & $setViewScheme $bannerMeta $baseScheme
                 & $setViewScheme $navFrame $frameScheme
@@ -1630,6 +1850,11 @@ function Start-PaladwinTui {
                 & $setViewScheme $topRightText $panelScheme
                 & $setViewScheme $listBox $frameScheme
                 & $setViewScheme $itemList $itemsScheme
+                & $setViewScheme $homeGrid $baseScheme
+                foreach ($cf in $homeCardFrames) { & $setViewScheme $cf $frameScheme }
+                foreach ($cl in $homeCardLabels) { & $setViewScheme $cl $itemsScheme }
+                & $setViewScheme $homeActFrame $frameScheme
+                & $setViewScheme $homeActLabel $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
@@ -1659,19 +1884,17 @@ function Start-PaladwinTui {
             $alerts = Get-ScoredServiceAlerts -State $s
 
             if ($alerts.AnyDown) {
-                $window.Title = "PALADWIN | [DOWN: $($alerts.DownNames -join ', ')] | $($s.HostProfile.HostName) ($($SessionContext.InternalCidr))"
-                $bannerMeta.Text = @(
+                & $updateBannerLayout @(
                     "!! ALERT: SCORED SERVICE DOWN !!"
                     "$($alerts.DownNames -join ', ') NOT RESPONDING"
                     "Host: $($s.HostProfile.HostName) | $($SessionContext.InternalCidr)"
-                ) -join "`n"
+                )
             } else {
-                $window.Title = "PALADWIN | $($s.HostProfile.HostName) ($($SessionContext.Profile) | $($SessionContext.InternalCidr))"
-                $bannerMeta.Text = @(
+                & $updateBannerLayout @(
                     "Host : $($s.HostProfile.HostName)"
                     "Role : $($SessionContext.Profile)"
                     "CIDR : $($SessionContext.InternalCidr)"
-                ) -join "`n"
+                )
             }
 
             $adLine = if ($alerts.AdDown) { "AD  : !! DOWN !! ($($alerts.AdDetail))" }
@@ -1719,6 +1942,30 @@ function Start-PaladwinTui {
 
             $i = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
             $sec = $sections[$i]
+            if ($sec -eq 'Home') {
+                $homeGrid.Visible = $true
+                $listBox.Visible = $false
+                $script:LastRenderedSection = $sec
+                $cards = @(Get-HomeCardData -State $s)
+                for ($ci = 0; $ci -lt [Math]::Min($cards.Count, $homeCardFrames.Count); $ci++) {
+                    $c = $cards[$ci]
+                    $homeCardFrames[$ci].Title = if ($c.Tone -eq 'Fail') { "!! $($c.Title) - DOWN !!" } else { $c.Title }
+                    $homeCardLabels[$ci].Text = ($c.Lines | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine }) -join "`n"
+                    if ($script:TuiSchemes -and $script:ApplyViewScheme) {
+                        $fScheme = if ($c.Tone -eq 'Fail') { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
+                        $lScheme = if ($c.Tone -eq 'Fail') { $script:TuiSchemes.Alert }
+                                   elseif ($c.Tone -eq 'Warn') { $script:TuiSchemes.Warn }
+                                   else { $script:TuiSchemes.Items }
+                        & $script:ApplyViewScheme $homeCardFrames[$ci] $fScheme
+                        & $script:ApplyViewScheme $homeCardLabels[$ci] $lScheme
+                    }
+                }
+                $actCap = if ($script:LastTuiRows -gt 26) { [Math]::Min(12, $script:LastTuiRows - 26) } else { 4 }
+                $homeActLabel.Text = (Get-HomeActivityLines -State $s -Limit $actCap | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine }) -join "`n"
+                return
+            }
+            $homeGrid.Visible = $false
+            $listBox.Visible = $true
             $curItemIdx = & $getItemRow
             $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $curItemIdx -and $curItemIdx -ge 0) { [int]$curItemIdx } else { 0 }
             $script:LastRenderedSection = $sec
@@ -1878,7 +2125,8 @@ function Start-PaladwinTui {
                 $k = & $getKeyName $key
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
                 if ($k -match 'CursorRight|RightArrow|^Right$') {
-                    $null = $itemList.SetFocus(); & $markHandled $key
+                    if ($listBox.Visible) { $null = $itemList.SetFocus() }
+                    & $markHandled $key
                 } elseif ($k -match 'CursorDown|DownArrow|^Down$') {
                     $lastIdx = if ($navList.Source) { $navList.Source.Count - 1 } else { -1 }
                     if ($lastIdx -ge 0 -and $navList.SelectedItem -ge $lastIdx) {
@@ -1887,42 +2135,81 @@ function Start-PaladwinTui {
                 }
             }
 
+            $script:LastToolPromptAt = [DateTimeOffset]::MinValue
+            $invokeSelectedToolInstall = {
+                param([int]$RowIndex = -1)
+                $now = [DateTimeOffset]::UtcNow
+                if (($now - $script:LastToolPromptAt).TotalMilliseconds -lt 400) { return $true }
+                $secIdx = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
+                if ($sections[$secIdx] -ne 'Tools') { return $false }
+                $selRow = if ($RowIndex -ge 0) { $RowIndex } else { [int](& $getItemRow) }
+                if (-not $script:ToolRowMap -or -not $script:ToolRowMap.ContainsKey($selRow)) {
+                    $statusLabel.Text = "Select a tool row (row 1-$($script:CurrentState.Tools.Count)) and press Enter to install."
+                    return $true
+                }
+                $script:LastToolPromptAt = $now
+                $toolName = $script:ToolRowMap[$selRow]
+                $confirmed = $true
+                try {
+                    $mbType = 'Terminal.Gui.Views.MessageBox' -as [type]
+                    if ($mbType) {
+                        $ans = $null
+                        $qOk = $false
+                        foreach ($attempt in @(
+                            { $mbType::Query($app, 'Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel')) },
+                            { $mbType::Query('Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel')) },
+                            { $mbType::Query($app, 50, 7, 'Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel')) }
+                        )) {
+                            try {
+                                $ans = & $attempt
+                                $qOk = $true
+                                break
+                            } catch {}
+                        }
+                        if (-not $qOk) { throw 'No compatible MessageBox.Query overload found.' }
+                        $confirmed = ($null -ne $ans -and [int]$ans -eq 0)
+                    }
+                } catch {
+                    $confirmed = $false
+                    $statusLabel.Text = "Confirm dialog failed: $($_.Exception.Message)"
+                }
+                if ($confirmed) {
+                    try {
+                        $statusLabel.Text = "Installing $toolName..."
+                        $null = Invoke-PaladwinToolInstall -ToolName $toolName
+                        $script:CurrentState.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
+                        & $updateNavBadges; & $renderView
+                        $statusLabel.Text = "Install finished: $toolName"
+                    } catch { $statusLabel.Text = "Install $toolName failed: $($_.Exception.Message)" }
+                } else {
+                    if (-not $statusLabel.Text.StartsWith('Confirm dialog failed:')) {
+                        $statusLabel.Text = "Cancelled install: $toolName"
+                    }
+                }
+                return $true
+            }
+
+            # Terminal.Gui v2 TableView fires CellActivated (passing Row directly) and ListView fires OpenSelectedItem/Accepted on Enter.
+            foreach ($actEvent in @('CellActivated', 'OpenSelectedItem', 'Accepted')) {
+                if ($itemList.PSObject.Methods["add_$actEvent"]) {
+                    $null = & $bindEvent $itemList @($actEvent) {
+                        param($sender, $evArgs)
+                        $evRow = -1
+                        if ($null -ne $evArgs) {
+                            if ($evArgs.PSObject.Properties['Row']) { $evRow = [int]$evArgs.Row }
+                            elseif ($evArgs.PSObject.Properties['Item']) { $evRow = [int]$evArgs.Item }
+                        }
+                        $null = & $invokeSelectedToolInstall -RowIndex $evRow
+                    }
+                }
+            }
+
             $null = & $bindEvent $itemList @('KeyDown') {
                 param($sender, $key)
                 $k = & $getKeyName $key
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
-                if ($k -match '^(Enter|Return)$') {
-                    $secIdx = if ($null -eq $navList.SelectedItem -or $navList.SelectedItem -lt 0) { 0 } else { [Math]::Min($sections.Count - 1, [int]$navList.SelectedItem) }
-                    $selRow = [int](& $getItemRow)
-                    if ($sections[$secIdx] -eq 'Tools' -and $script:ToolRowMap -and $script:ToolRowMap.ContainsKey($selRow)) {
-                        $toolName = $script:ToolRowMap[$selRow]
-                        $confirmed = $true
-                        try {
-                            $mbType = 'Terminal.Gui.Views.MessageBox' -as [type]
-                            if ($mbType) {
-                                $ans = try {
-                                    $mbType::Query($app, 'Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel'))
-                                } catch {
-                                    $mbType::Query('Install Tool', "Install/update $toolName now?", [string[]]@('Install', 'Cancel'))
-                                }
-                                $confirmed = ($null -ne $ans -and [int]$ans -eq 0)
-                            }
-                        } catch {
-                            $confirmed = $false
-                            $statusLabel.Text = "Confirm dialog failed: $($_.Exception.Message)"
-                        }
-                        if ($confirmed) {
-                            try {
-                                $statusLabel.Text = "Installing $toolName..."
-                                $res = Invoke-PaladwinToolInstall -ToolName $toolName
-                                $script:CurrentState.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
-                                & $updateNavBadges; & $renderView
-                                $statusLabel.Text = "Install finished: $toolName"
-                            } catch { $statusLabel.Text = "Install $toolName failed: $($_.Exception.Message)" }
-                        }
-                        & $markHandled $key
-                        return
-                    }
+                if ($k -eq '13' -or $k -match '\b(Enter|Return)\b') {
+                    if (& $invokeSelectedToolInstall) { & $markHandled $key; return }
                 }
                 if ($k -match '^(Esc|Escape)$|CursorLeft|LeftArrow|^Left$') {
                     $null = $navList.SetFocus(); & $markHandled $key
@@ -1945,7 +2232,8 @@ function Start-PaladwinTui {
                     if ($k -match '^(Esc|Escape)$') {
                         $null = $navList.SetFocus(); & $markHandled $key
                     } elseif ($k -match 'CursorUp|UpArrow|^Up$') {
-                        $null = $itemList.SetFocus(); & $markHandled $key
+                        if ($listBox.Visible) { $null = $itemList.SetFocus() } else { $null = $navList.SetFocus() }
+                        & $markHandled $key
                     } elseif ($k -match 'CursorRight|RightArrow|^Right$') {
                         $nextBtn = $buttons[($btnIdx + 1) % $buttons.Count]
                         $null = $nextBtn.SetFocus(); & $markHandled $key
@@ -1964,7 +2252,7 @@ function Start-PaladwinTui {
 
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($bannerFrame, $navFrame, $topRow, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
 
         $script:LastRenderedSection = ''
         $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
