@@ -740,14 +740,85 @@ function Get-HomeActivityLines {
     return $out.ToArray()
 }
 
+function Get-BadgeTone {
+    param([string]$Badge)
+    if ($Badge -match '^\[(?:OK\s*|PASS|READY|ON\s*)\]$') { return 'Ok' }
+    if ($Badge -match '^\[(?:FAIL|ERROR|ERR\s*|HIGH\s*)\]$') { return 'Fail' }
+    if ($Badge -match '^\[(?:WARN|GAP|MISSING|REVIEW|MEDIUM)\]$') { return 'Warn' }
+    if ($Badge -match '^\[(?:STALE|UNKNOWN|WAIT)\]$') { return 'Stale' }
+    return 'Normal'
+}
+
 function Get-RowTone {
     param([string]$Line)
     if ($Line -match '^\s*---\s|^\s+\[(Essential|RemoteAccess|BaseSurface)\]\s*$|^\s+\[(AD|DNS|WinRM|Firewall|Other)\]\s+\(\d+\)\s*$') { return 'Header' }
-    if ($Line -match '\[FAIL\]|\[ERROR\]|\[ERR\s*\]|\[HIGH\s*\]|SCORED_BLOCK|BLOCKS_SCORED|DISABLED|DOWN:|Error:|unavailable:') { return 'Fail' }
-    if ($Line -match '\[STALE\]|\[UNKNOWN\]|\[WAIT\]') { return 'Stale' }
-    if ($Line -match '\[WARN\]|\[GAP\]|\[MISSING\]|\[REVIEW\]|SCOPE_CONFLICT|\[MEDIUM\]') { return 'Warn' }
-    if ($Line -match '\[PASS\]|\[OK\s*\]|\[READY\]|Running') { return 'Ok' }
+    if ($Line -match '^\s*\*\*\*\s*\[FAIL\]') { return 'Fail' }
+    if ($Line -match '^\s*(?:\d{2}:\d{2}:\d{2}\s+)?(\[(?:OK\s*|PASS|READY|FAIL|ERROR|ERR\s*|HIGH\s*|WARN|GAP|MISSING|REVIEW|MEDIUM|STALE|UNKNOWN|WAIT|INFO|ON\s*|OFF)\])') {
+        return (Get-BadgeTone $Matches[1])
+    }
+    if ($Line -match 'SCORED_BLOCK|BLOCKS_SCORED|DOWN:|Error:|unavailable:') { return 'Fail' }
+    if ($Line -match 'SCOPE_CONFLICT') { return 'Warn' }
     return 'Normal'
+}
+
+function Split-PaladwinLine {
+    param([string]$Line)
+    if ($Line -match '^\s*---\s|^\s+\[(Essential|RemoteAccess|BaseSurface)\]\s*$|^\s+\[(AD|DNS|WinRM|Firewall|Other)\]\s+\(\d+\)\s*$') {
+        return [PSCustomObject]@{ Badge = ''; Body = $Line.TrimStart(); Tone = 'Header'; FullRow = $true }
+    }
+    if ($Line -match '^\s*\*\*\*\s*(\[FAIL\])\s*(.*)$') {
+        return [PSCustomObject]@{ Badge = $Matches[1]; Body = $Matches[2]; Tone = 'Fail'; FullRow = $true }
+    }
+    if ($Line -match '^\s*(?:(\d{2}:\d{2}:\d{2})\s+)?(\[(?:OK\s*|PASS|READY|FAIL|ERROR|ERR\s*|HIGH\s*|WARN|GAP|MISSING|REVIEW|MEDIUM|STALE|UNKNOWN|WAIT|INFO|ON\s*|OFF)\])\s*(.*)$') {
+        $bodyText = if ($Matches[1]) { "$($Matches[1]) $($Matches[3])" } else { $Matches[3] }
+        return [PSCustomObject]@{ Badge = $Matches[2]; Body = $bodyText; Tone = (Get-BadgeTone $Matches[2]); FullRow = $false }
+    }
+    return [PSCustomObject]@{ Badge = ''; Body = $Line.TrimStart(); Tone = 'Normal'; FullRow = $false }
+}
+
+function Write-PaladwinConsoleLine {
+    param([string]$Line)
+    $trimmed = $Line.TrimStart()
+    if ($trimmed.StartsWith('┌') -or $trimmed.StartsWith('└')) {
+        Write-Host $Line -ForegroundColor White
+        return
+    }
+    $innerMatch = [regex]::Match($Line, '^(│ )(.*)( │)$')
+    if (-not $innerMatch.Success) {
+        Write-Host $Line -ForegroundColor (Get-ConsoleLineColor $Line)
+        return
+    }
+    $content = $innerMatch.Groups[2].Value
+    $tone = Get-RowTone $content
+    if ($tone -eq 'Header') {
+        Write-Host '│ ' -ForegroundColor White -NoNewline
+        Write-Host $content -ForegroundColor DarkYellow -NoNewline
+        Write-Host ' │' -ForegroundColor White
+        return
+    }
+    if ($content -match '^\s*\*\*\*\s*\[FAIL\]') {
+        Write-Host '│ ' -ForegroundColor White -NoNewline
+        Write-Host $content -ForegroundColor Red -NoNewline
+        Write-Host ' │' -ForegroundColor White
+        return
+    }
+    $tagMatch = [regex]::Match($content, '^(\s*(?:\d{2}:\d{2}:\d{2}\s+)?)(\[(?:OK\s*|PASS|READY|FAIL|ERROR|ERR\s*|HIGH\s*|WARN|GAP|MISSING|REVIEW|MEDIUM|STALE|UNKNOWN|WAIT|INFO|ON\s*|OFF)\])(.*)$')
+    if ($tagMatch.Success) {
+        $badgeColor = switch (Get-BadgeTone $tagMatch.Groups[2].Value) {
+            'Fail'  { [ConsoleColor]::Red }
+            'Stale' { [ConsoleColor]::Magenta }
+            'Warn'  { [ConsoleColor]::Yellow }
+            'Ok'    { [ConsoleColor]::Green }
+            default { [ConsoleColor]::White }
+        }
+        Write-Host '│ ' -ForegroundColor White -NoNewline
+        if ($tagMatch.Groups[1].Value) { Write-Host $tagMatch.Groups[1].Value -ForegroundColor White -NoNewline }
+        Write-Host $tagMatch.Groups[2].Value -ForegroundColor $badgeColor -NoNewline
+        Write-Host $tagMatch.Groups[3].Value -ForegroundColor White -NoNewline
+        Write-Host ' │' -ForegroundColor White
+        return
+    }
+    Write-Host $Line -ForegroundColor White
 }
 
 function Get-ConsoleLineColor {
@@ -1476,7 +1547,7 @@ function Start-PaladwinConsoleFallback {
                 if ($actH -ge 4) {
                     $actLines = @(Get-HomeActivityLines -State $state -Limit $actH)
                     $boxAct = New-BoxLines 'Recent Events & Activity' $actLines $w $actH
-                    foreach ($line in $boxAct) { Write-Host $line -ForegroundColor (Get-ConsoleLineColor $line) }
+                    foreach ($line in $boxAct) { Write-PaladwinConsoleLine $line }
                 }
             } else {
                 $allLines = @(Get-SectionLines -State $state -Section $sections[$idx])
@@ -1486,8 +1557,7 @@ function Start-PaladwinConsoleFallback {
                 $slice = @($allLines | Select-Object -Skip $scroll -First $bodyH)
                 $title = "$($sections[$idx]) ($($scroll+1)-$([Math]::Min($allLines.Count, $scroll+$bodyH))/$($allLines.Count))"
                 foreach ($line in (New-BoxLines $title $slice $w $bodyH)) {
-                    $color = if ($line.StartsWith('┌') -or $line.StartsWith('└')) { [ConsoleColor]::White } else { Get-ConsoleLineColor $line }
-                    Write-Host $line -ForegroundColor $color
+                    Write-PaladwinConsoleLine $line
                 }
             }
 
@@ -2120,10 +2190,13 @@ function Start-PaladwinTui {
                 }
                 $script:ApplyViewScheme = $setViewScheme
 
-                # Per-row status coloring inside TableView (green OK, red FAIL/DOWN, yellow WARN, magenta STALE, orange headers).
+                # Per-cell badge coloring inside TableView: only status tags ([OK], [WARN], [FAIL], [STALE]) are colored;
+                # body text stays White, while section headers (Orange) and outage banners (Red) span the whole row.
+                $script:UseBadgeColumn = $false
                 if ($useTableView -and $itemList.Style -and $itemList.Style.PSObject.Properties['RowColorGetter']) {
                     try {
                         $script:CurrentRowTones = @()
+                        $script:CurrentBadgeTones = @()
                         $getterSb = {
                             param($rowArgs)
                             $ri = if ($null -ne $rowArgs -and $rowArgs.PSObject.Properties['RowIndex']) { [int]$rowArgs.RowIndex } else { -1 }
@@ -2139,6 +2212,31 @@ function Start-PaladwinTui {
                             $retType = if ($invokeMethod) { $invokeMethod.ReturnType } else { $null }
                             if ($null -eq $retType -or $retType.IsAssignableFrom($schemeType) -or $retType -eq [object]) {
                                 $itemList.Style.RowColorGetter = $getterSb -as $propInfo.PropertyType
+                            }
+                        }
+                        if ($itemList.Style.PSObject.Methods['GetOrCreateColumnStyle']) {
+                            $colStyle = $itemList.Style.GetOrCreateColumnStyle([int]0)
+                            if ($colStyle) {
+                                $cProp = $colStyle.GetType().GetProperty('ColorGetter')
+                                if ($cProp -and $cProp.CanWrite) {
+                                    $cellGetterSb = {
+                                        param($cellArgs)
+                                        $ri = if ($null -ne $cellArgs -and $cellArgs.PSObject.Properties['RowIndex']) { [int]$cellArgs.RowIndex } else { -1 }
+                                        if ($ri -ge 0 -and $ri -lt $script:CurrentBadgeTones.Count) {
+                                            $bTone = $script:CurrentBadgeTones[$ri]
+                                            if ($bTone -and $script:TuiSchemes.Rows.ContainsKey($bTone)) {
+                                                return $script:TuiSchemes.Rows[$bTone]
+                                            }
+                                        }
+                                        return $null
+                                    }
+                                    $cInvoke = $cProp.PropertyType.GetMethod('Invoke')
+                                    $cRet = if ($cInvoke) { $cInvoke.ReturnType } else { $null }
+                                    if ($null -eq $cRet -or $cRet.IsAssignableFrom($schemeType) -or $cRet -eq [object]) {
+                                        $colStyle.ColorGetter = $cellGetterSb -as $cProp.PropertyType
+                                        $script:UseBadgeColumn = $true
+                                    }
+                                }
                             }
                         }
                     } catch {
@@ -2298,7 +2396,14 @@ function Start-PaladwinTui {
             $listBox.Title = if ($sec -eq 'Tools') { 'Tools (Enter to install selected)' } else { $sec }
             $lines = @(Get-SectionLines -State $s -Section $sec | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine })
             if (-not $lines.Count) { $lines = @('(empty)') }
-            $script:CurrentRowTones = @($lines | ForEach-Object { Get-RowTone $_ })
+            $parsedLines = @($lines | ForEach-Object { Split-PaladwinLine $_ })
+            if ($useTableView -and $script:UseBadgeColumn) {
+                $script:CurrentRowTones = @($parsedLines | ForEach-Object { if ($_.FullRow) { $_.Tone } else { 'Normal' } })
+                $script:CurrentBadgeTones = @($parsedLines | ForEach-Object { if ($_.FullRow -or -not $_.Badge) { '' } else { $_.Tone } })
+            } else {
+                $script:CurrentRowTones = @($lines | ForEach-Object { Get-RowTone $_ })
+                $script:CurrentBadgeTones = @()
+            }
             $script:ToolRowMap = @{}
             if ($sec -eq 'Tools') {
                 for ($li = 0; $li -lt $s.Tools.Count; $li++) {
@@ -2308,8 +2413,14 @@ function Start-PaladwinTui {
             }
             if ($useTableView) {
                 $dt = [System.Data.DataTable]::new()
-                $null = $dt.Columns.Add('Line', [string])
-                foreach ($ln in $lines) { $null = $dt.Rows.Add($ln) }
+                if ($script:UseBadgeColumn) {
+                    $null = $dt.Columns.Add('Status', [string])
+                    $null = $dt.Columns.Add('Text', [string])
+                    foreach ($pl in $parsedLines) { $null = $dt.Rows.Add([string]$pl.Badge, [string]$pl.Body) }
+                } else {
+                    $null = $dt.Columns.Add('Line', [string])
+                    foreach ($ln in $lines) { $null = $dt.Rows.Add($ln) }
+                }
                 $itemList.Table = $dtSourceType::new($dt)
                 if ($lines.Count -gt 0) {
                     & $setItemRow ([Math]::Min($lines.Count - 1, $prevItemSel))
