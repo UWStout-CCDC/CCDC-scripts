@@ -891,7 +891,7 @@ function Get-SectionSummaryCard {
             $tone = if ($tools.Count -gt 0 -and $tOk -lt $tools.Count) { 'Warn' } else { 'Ok' }
             [PSCustomObject]@{ Title = 'Tools Overview'; Tone = $tone; Lines = @(
                 "Tools    : $(Format-AsciiBar $tOk $tools.Count 6) $tOk/$($tools.Count) installed | Scripts: $fOk/$($fbs.Count)"
-                "Action   : RightArrow into list, select a tool row, press Enter to install"
+                "Action   : Enter on a tool row or F12 -> Install Tool... (modal menu)"
             ) }
         }
         'Firewall' {
@@ -927,7 +927,7 @@ function Get-SectionSummaryCard {
             $bks = @($State.Backups)
             [PSCustomObject]@{ Title = 'Backups & Actions Overview'; Tone = 'Ok'; Lines = @(
                 "Backups  : $($bks.Count) total (AD=$(@($bks|Where-Object Kind -EQ 'AD').Count) DNS=$(@($bks|Where-Object Kind -EQ 'DNS').Count) WinRM=$(@($bks|Where-Object Kind -EQ 'WinRM').Count) FW=$(@($bks|Where-Object Kind -EQ 'Firewall').Count))"
-                "Actions  : $(@($State.RecentActions).Count) logged in paladwin-actions.jsonl"
+                "Actions  : $(@($State.RecentActions).Count) logged | Press F12 for Actions menu & legacy scripts"
             ) }
         }
     }
@@ -989,6 +989,18 @@ function Start-PaladwinApp {
             return "Unknown launcher: $AppName"
         }
     }
+}
+
+function Start-PaladwinLegacyScript {
+    param([Parameter(Mandatory = $true)][string]$ScriptName)
+    $path = Join-Path $script:PaladwinRoot (Join-Path 'shed-scripts' $ScriptName)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Script not found: $path"
+    }
+    $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $exe = if (Test-Path -LiteralPath $winPs -PathType Leaf) { $winPs } else { 'pwsh' }
+    Start-Process -FilePath $exe -ArgumentList @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$path`"") -ErrorAction Stop | Out-Null
+    return "Launched $ScriptName in a new PowerShell window."
 }
 
 function Invoke-PaladwinToolInstall {
@@ -1890,6 +1902,7 @@ function Start-PaladwinTui {
             $itemList.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
             $itemList.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
         }
+        $script:TrackedTableRow = 0
         $getItemRow = {
             if (-not $useTableView) {
                 return $(if ($null -eq $itemList.SelectedItem) { -1 } else { [int]$itemList.SelectedItem })
@@ -1904,7 +1917,7 @@ function Start-PaladwinTui {
                     return [int]$pCell.Value.Y
                 }
             }
-            return 0
+            return [int]$script:TrackedTableRow
         }
         $setItemRow = {
             param([int]$RowIndex)
@@ -1946,9 +1959,31 @@ function Start-PaladwinTui {
         $null = $listBox.Add($itemList)
 
         $statusLabel = [Terminal.Gui.Views.Label]::new()
-        $statusLabel.X = 0; $statusLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(2)
+        $statusLabel.X = 0; $statusLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(3)
         $statusLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $statusLabel.Text = ''
+
+        # Hotkey labels aligned directly above each button ([ Refresh ]..[ Net ]).
+        $hotkeyLabel = [Terminal.Gui.Views.Label]::new()
+        $hotkeyLabel.X = 0; $hotkeyLabel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(2)
+        $hotkeyLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $hotkeyLabel.CanFocus = $false
+        $hotkeyBuf = (' ' * 95).ToCharArray()
+        foreach ($hk in @(
+            @{ Col = 4;  Text = 'F5' }
+            @{ Col = 14; Text = 'F6' }
+            @{ Col = 23; Text = 'F7' }
+            @{ Col = 31; Text = 'F8' }
+            @{ Col = 42; Text = 'F9' }
+            @{ Col = 54; Text = 'F10' }
+            @{ Col = 65; Text = 'F11' }
+            @{ Col = 82; Text = 'F12:Actions' }
+        )) {
+            for ($hi = 0; $hi -lt $hk.Text.Length; $hi++) {
+                $hotkeyBuf[$hk.Col + $hi] = $hk.Text[$hi]
+            }
+        }
+        $hotkeyLabel.Text = -join $hotkeyBuf
 
         $shadowType = ('Terminal.Gui.ViewBase.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Views.ShadowStyle' -as [type]) ?? ('Terminal.Gui.Drawing.ShadowStyle' -as [type])
         try {
@@ -2073,10 +2108,13 @@ function Start-PaladwinTui {
                     Frame  = $frameScheme
                     Panel  = $panelScheme
                     Base   = $baseScheme
+                    Menu   = $menuScheme
                     Items  = $itemsScheme
                     Warn   = $warnScheme
                     Status = $statusScheme
                     Alert  = $alertScheme
+                    Btn    = $btnScheme
+                    Quit   = $quitScheme
                     Rows   = $rowSchemes
                 }
                 $script:ApplyViewScheme = $setViewScheme
@@ -2128,6 +2166,7 @@ function Start-PaladwinTui {
                 & $setViewScheme $homeActFrame $frameScheme
                 & $setViewScheme $homeActLabel $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
+                & $setViewScheme $hotkeyLabel $statusScheme
                 foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
             }
@@ -2253,6 +2292,7 @@ function Start-PaladwinTui {
             }
             $curItemIdx = & $getItemRow
             $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $curItemIdx -and $curItemIdx -ge 0) { [int]$curItemIdx } else { 0 }
+            if ($script:LastRenderedSection -ne $sec) { $script:TrackedTableRow = 0 }
             $script:LastRenderedSection = $sec
             $listBox.Title = if ($sec -eq 'Tools') { 'Tools (Enter to install selected)' } else { $sec }
             $lines = @(Get-SectionLines -State $s -Section $sec | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine })
@@ -2323,8 +2363,8 @@ function Start-PaladwinTui {
         }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
-        # Keyboard-only navigation + F-key app launchers:
-        # - F5 DNS (dnsmgmt.msc) | F6 ADUC | F7 GPO | F8 Defender | F9 Firewall (wf.msc) | F10 ncpa.cpl
+        # Keyboard-only navigation + F-key hotkeys:
+        # - F5 Refresh | F6 DNS (dnsmgmt.msc) | F7 ADUC | F8 GPO | F9 Defender | F10 Firewall (wf.msc) | F11 ncpa.cpl
         # - Enter on a Tools row -> install selected tool
         # - RightArrow on Sections -> Items; LeftArrow on Items -> Sections
         # - DownArrow at bottom of Sections/Items -> Bottom button bar (Refresh)
@@ -2340,15 +2380,246 @@ function Start-PaladwinTui {
                 param($KeyObj)
                 if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['Handled']) { $KeyObj.Handled = $true }
             }
+            $showMenuDialog = {
+                param(
+                    [string]$Title,
+                    [string[]]$Items,
+                    [int]$Width = 58
+                )
+                $dlg = [Terminal.Gui.Views.Dialog]::new()
+                $dlg.Title = $Title
+                $maxW = if ($script:LastTuiCols -gt 24) { $script:LastTuiCols - 4 } else { 76 }
+                $maxH = if ($script:LastTuiRows -gt 12) { $script:LastTuiRows - 4 } else { 20 }
+                $dlg.Width = [Math]::Min($Width, $maxW)
+                $dlg.Height = [Math]::Min([Math]::Max(8, $Items.Count + 5), $maxH)
+
+                $menuList = [Terminal.Gui.Views.ListView]::new()
+                $menuList.X = 1; $menuList.Y = 0
+                $menuList.Width = [Terminal.Gui.ViewBase.Dim]::Fill(1)
+                $menuList.Height = [Terminal.Gui.ViewBase.Dim]::Fill(2)
+                $menuList.Source = [Terminal.Gui.Views.ListWrapper[string]]::new([string[]]$Items)
+                $menuList.SelectedItem = 0
+
+                $btnRun = [Terminal.Gui.Views.Button]::new(); $btnRun.Text = 'Run'; $btnRun.X = 1; $btnRun.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+                $btnCancel = [Terminal.Gui.Views.Button]::new(); $btnCancel.Text = 'Cancel'; $btnCancel.X = 11; $btnCancel.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+                foreach ($mb in @($btnRun, $btnCancel)) {
+                    if ($shadowType -and $mb.PSObject.Properties['ShadowStyle']) {
+                        try { $mb.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
+                    }
+                    if ($mb.PSObject.Properties['NoDecorations']) {
+                        try { $mb.NoDecorations = $true; $mb.Text = "[ $($mb.Text) ]" } catch {}
+                    }
+                }
+                if ($script:TuiSchemes -and $script:ApplyViewScheme) {
+                    & $script:ApplyViewScheme $dlg $script:TuiSchemes.Frame
+                    & $script:ApplyViewScheme $menuList $script:TuiSchemes.Menu
+                    & $script:ApplyViewScheme $btnRun $script:TuiSchemes.Btn
+                    & $script:ApplyViewScheme $btnCancel $script:TuiSchemes.Quit
+                }
+
+                $script:MenuDialogPicked = -1
+                $closeDlg = {
+                    try { $app.RequestStop($dlg) } catch { $app.RequestStop() }
+                }
+                $acceptPick = {
+                    $sel = if ($null -eq $menuList.SelectedItem) { -1 } else { [int]$menuList.SelectedItem }
+                    $script:MenuDialogPicked = $sel
+                    & $closeDlg
+                }
+                $null = & $bindSafe $btnRun 'Accepted' { & $acceptPick }
+                $null = & $bindSafe $btnRun 'Clicked' { & $acceptPick }
+                $null = & $bindSafe $btnCancel 'Accepted' { $script:MenuDialogPicked = -1; & $closeDlg }
+                $null = & $bindSafe $btnCancel 'Clicked' { $script:MenuDialogPicked = -1; & $closeDlg }
+                $null = & $bindSafe $menuList 'OpenSelectedItem' { param($s, $e) & $acceptPick }
+                $null = & $bindSafe $menuList 'Accepted' { param($s, $e) & $acceptPick }
+                $null = & $bindSafe $menuList 'KeyDown' {
+                    param($s, $key)
+                    $kn = & $getKeyName $key
+                    if ($kn -eq '13' -or $kn -match '\b(Enter|Return)\b') {
+                        & $acceptPick; & $markHandled $key
+                    } elseif ($kn -match '^(Esc|Escape)$') {
+                        $script:MenuDialogPicked = -1; & $closeDlg; & $markHandled $key
+                    }
+                }
+                $null = & $bindSafe $dlg 'KeyDown' {
+                    param($s, $key)
+                    $kn = & $getKeyName $key
+                    if ($kn -match '^(Esc|Escape)$') {
+                        $script:MenuDialogPicked = -1; & $closeDlg; & $markHandled $key
+                    }
+                }
+
+                $null = $dlg.Add($menuList, $btnRun, $btnCancel)
+                $null = $menuList.SetFocus()
+                $app.Run($dlg)
+                $dlg.Dispose()
+                return [int]$script:MenuDialogPicked
+            }
+
+            $openToolsMenu = {
+                $toolsList = @($script:CurrentState.Tools)
+                if (-not $toolsList.Count) {
+                    $statusLabel.Text = 'No tools found in inventory.'
+                    return
+                }
+                $labels = @($toolsList | ForEach-Object {
+                    $mark = if ($_.Installed) { '[OK     ]' } else { '[MISSING]' }
+                    "$mark $($_.Tool) ($($_.Method))"
+                })
+                $pick = & $showMenuDialog -Title 'Install / Update Tool (Enter to run, Esc to close)' -Items $labels -Width 64
+                if ($pick -ge 0 -and $pick -lt $toolsList.Count) {
+                    $toolName = [string]$toolsList[$pick].Tool
+                    try {
+                        $statusLabel.Text = "Installing $toolName..."
+                        if ($statusLabel.PSObject.Methods['SetNeedsDraw']) { $statusLabel.SetNeedsDraw() }
+                        $null = Invoke-PaladwinToolInstall -ToolName $toolName
+                        $script:CurrentState.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
+                        & $updateNavBadges; & $renderView
+                        $statusLabel.Text = "Install finished: $toolName"
+                    } catch {
+                        $statusLabel.Text = "Install $toolName failed: $($_.Exception.Message)"
+                    }
+                }
+            }
+
+            $openAppsMenu = {
+                $apps = @(
+                    @{ Label = 'DNS Manager (dnsmgmt.msc)';                App = 'DnsMgmt' }
+                    @{ Label = 'AD Users & Computers (dsa.msc)';           App = 'ADUC' }
+                    @{ Label = 'Group Policy (gpmc.msc / gpedit.msc)';     App = 'GPO' }
+                    @{ Label = 'Windows Defender / Security';              App = 'Defender' }
+                    @{ Label = 'Firewall w/ Advanced Security (wf.msc)';   App = 'Firewall' }
+                    @{ Label = 'Network Connections (ncpa.cpl)';           App = 'Ncpa' }
+                )
+                $pick = & $showMenuDialog -Title 'Open Admin Console' -Items @($apps | ForEach-Object { $_.Label }) -Width 54
+                if ($pick -ge 0 -and $pick -lt $apps.Count) {
+                    try {
+                        $statusLabel.Text = Start-PaladwinApp -AppName $apps[$pick].App
+                    } catch {
+                        $statusLabel.Text = "Launch failed: $($_.Exception.Message)"
+                    }
+                }
+            }
+
+            $openActionsMenu = {
+                $actions = @(
+                    @{ Label = 'Install Tool... (popup picker)';             Id = 'ToolsMenu' }
+                    @{ Label = 'Open Admin Console... (popup picker)';       Id = 'AppsMenu' }
+                    @{ Label = '--- Module Actions ---';                     Id = '' }
+                    @{ Label = 'DNS Backup (export zones & config)';         Id = 'DnsBackup' }
+                    @{ Label = 'DNS Restore (from latest backup)';           Id = 'DnsRestore' }
+                    @{ Label = 'DNS Logging (enable query + analytical)';    Id = 'DnsLogging' }
+                    @{ Label = 'WinRM Backup (config, listeners, rules)';    Id = 'WinRmBackup' }
+                    @{ Label = 'Apply AuditPol & PowerShell Logging';        Id = 'AuditPol' }
+                    @{ Label = 'Firewall Restore (latest .wfw backup)';      Id = 'FwRestore' }
+                    @{ Label = 'Run Hotspot Scraper Scan';                   Id = 'Scrape' }
+                    @{ Label = 'Export Snapshot JSON';                       Id = 'Export' }
+                    @{ Label = '--- Legacy Scripts (New Window) ---';        Id = '' }
+                    @{ Label = 'Run shed-hardening.ps1';                     Id = 'ScriptHardening' }
+                    @{ Label = 'Run shed-dns.ps1';                           Id = 'ScriptDns' }
+                    @{ Label = 'Run shed-installs.ps1';                      Id = 'ScriptInstalls' }
+                    @{ Label = 'Run shed-scraper.ps1';                       Id = 'ScriptScraper' }
+                )
+                $pick = & $showMenuDialog -Title 'Actions Menu (F12 | Enter to run | Esc to close)' -Items @($actions | ForEach-Object { $_.Label }) -Width 60
+                if ($pick -lt 0 -or $pick -ge $actions.Count) { return }
+                $actId = $actions[$pick].Id
+                if (-not $actId) { return }
+                try {
+                    switch ($actId) {
+                        'ToolsMenu'   { & $openToolsMenu }
+                        'AppsMenu'    { & $openAppsMenu }
+                        'DnsBackup'   {
+                            $res = Backup-DnsConfiguration -BackupRoot $script:Workspace.BackupsDirectory
+                            $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = "DNS backup saved: $($res.Directory)"
+                        }
+                        'DnsRestore'  {
+                            $latestDns = $script:CurrentState.Backups | Where-Object Kind -EQ 'DNS' | Select-Object -First 1
+                            if (-not $latestDns) { $statusLabel.Text = 'No DNS backup found.'; break }
+                            $prev = Restore-DnsFromBackup -BackupDirectory $latestDns.Path
+                            $ok = & $showMenuDialog -Title "Restore $($prev.PlannedActions.Count) DNS item(s) from $($latestDns.Name)?" -Items @('Cancel (keep current DNS)', 'Apply DNS Restore') -Width 60
+                            if ($ok -eq 1) {
+                                $r = Restore-DnsFromBackup -BackupDirectory $latestDns.Path -Apply -ActionsFile $script:Workspace.ActionsFile
+                                $statusLabel.Text = "Restored $($r.RestoredCount) DNS items from $($latestDns.Name)."
+                            } else {
+                                $statusLabel.Text = 'DNS restore cancelled.'
+                            }
+                        }
+                        'DnsLogging'  {
+                            $res = Set-DnsLoggingBaseline -LogDirectory (Join-Path $script:Workspace.LogsDirectory 'dns-debug') -ActionsFile $script:Workspace.ActionsFile
+                            $statusLabel.Text = "DNS logging active: $($res.LogFilePath)"
+                        }
+                        'WinRmBackup' {
+                            $res = Backup-WinRmConfiguration -BackupRoot $script:Workspace.BackupsDirectory
+                            $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = "WinRM backup saved: $($res.Directory)"
+                        }
+                        'AuditPol'    {
+                            $null = Set-AuditPolicyBaseline -ActionsFile $script:Workspace.ActionsFile
+                            $script:CurrentState.AuditPolicy = @(Get-AuditPolicyStatus)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = 'AuditPol and PowerShell logging enabled.'
+                        }
+                        'FwRestore'   {
+                            $latestFw = $script:CurrentState.Backups | Where-Object Kind -EQ 'Firewall' | Select-Object -First 1
+                            if (-not $latestFw) { $statusLabel.Text = 'No .wfw backup found.'; break }
+                            $ok = & $showMenuDialog -Title "Restore Firewall from $($latestFw.Name)?" -Items @('Cancel (keep current firewall)', 'Apply Firewall Restore') -Width 60
+                            if ($ok -eq 1) {
+                                $null = Restore-FirewallPolicyBackup -BackupPath $latestFw.Path -ActionsFile $script:Workspace.ActionsFile
+                                $statusLabel.Text = "Firewall restored from $($latestFw.Name)"
+                            } else {
+                                $statusLabel.Text = 'Firewall restore cancelled.'
+                            }
+                        }
+                        'Scrape'      {
+                            $statusLabel.Text = 'Running Hotspot scraper scan...'
+                            if ($statusLabel.PSObject.Methods['SetNeedsDraw']) { $statusLabel.SetNeedsDraw() }
+                            $res = Invoke-ScraperCollection -ScanScope Hotspots -ReportDirectory (Join-Path $script:Workspace.LogsDirectory ("scrape-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+                            $script:CurrentState.Scraper = @($res.Findings)
+                            & $updateNavBadges; & $renderView
+                            $statusLabel.Text = "Scraper finished: $($res.Findings.Count) findings."
+                        }
+                        'Export'      {
+                            $p = Export-PaladwinSnapshot -State $script:CurrentState
+                            $statusLabel.Text = "Snapshot saved: $p"
+                        }
+                        'ScriptHardening' { $statusLabel.Text = Start-PaladwinLegacyScript -ScriptName 'shed-hardening.ps1' }
+                        'ScriptDns'       { $statusLabel.Text = Start-PaladwinLegacyScript -ScriptName 'shed-dns.ps1' }
+                        'ScriptInstalls'  { $statusLabel.Text = Start-PaladwinLegacyScript -ScriptName 'shed-installs.ps1' }
+                        'ScriptScraper'   { $statusLabel.Text = Start-PaladwinLegacyScript -ScriptName 'shed-scraper.ps1' }
+                    }
+                } catch {
+                    $statusLabel.Text = "Action $actId failed: $($_.Exception.Message)"
+                }
+            }
+
             $handleGlobalFKey = {
                 param([string]$KName)
+                if ($KName -eq 'F12') {
+                    try {
+                        & $openActionsMenu
+                    } catch {
+                        $statusLabel.Text = "Actions menu failed: $($_.Exception.Message)"
+                    }
+                    return $true
+                }
+                if ($KName -eq 'F5') {
+                    $statusLabel.Text = 'Refreshing full inventory...'
+                    Update-MonitorState -State $MonitorState
+                    $script:CurrentState = Get-PaladwinState -SessionContext $SessionContext -MonitorState $MonitorState
+                    & $updateNavBadges; & $renderView
+                    $statusLabel.Text = "Refreshed at $($script:CurrentState.CollectedUtc)"
+                    return $true
+                }
                 $fKeyAppMap = @{
-                    'F5'  = 'DnsMgmt'
-                    'F6'  = 'ADUC'
-                    'F7'  = 'GPO'
-                    'F8'  = 'Defender'
-                    'F9'  = 'Firewall'
-                    'F10' = 'Ncpa'
+                    'F6'  = 'DnsMgmt'
+                    'F7'  = 'ADUC'
+                    'F8'  = 'GPO'
+                    'F9'  = 'Defender'
+                    'F10' = 'Firewall'
+                    'F11' = 'Ncpa'
                 }
                 if ($fKeyAppMap.ContainsKey($KName)) {
                     $targetApp = $fKeyAppMap[$KName]
@@ -2362,7 +2633,22 @@ function Start-PaladwinTui {
                 return $false
             }
 
-            $null = & $bindEvent $navList @('KeyDown') {
+            $bindSafe = {
+                param($Target, [string]$EventName, [scriptblock]$Handler)
+                if ($Target.PSObject.Methods["add_$EventName"]) {
+                    try {
+                        $null = $Target."add_$EventName"($Handler)
+                        return $true
+                    } catch {
+                        if (-not $statusLabel.Text) {
+                            $statusLabel.Text = "Event bind $EventName failed: $($_.Exception.Message)"
+                        }
+                    }
+                }
+                return $false
+            }
+
+            $null = & $bindSafe $navList 'KeyDown' {
                 param($sender, $key)
                 $k = & $getKeyName $key
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
@@ -2377,6 +2663,18 @@ function Start-PaladwinTui {
                 }
             }
 
+            # Track TableView row index via SelectedCellChanged so builds without SelectedRow still know the active row.
+            $null = & $bindSafe $itemList 'SelectedCellChanged' {
+                param($sender, $evArgs)
+                if ($null -ne $evArgs) {
+                    if ($evArgs.PSObject.Properties['NewRow']) { $script:TrackedTableRow = [int]$evArgs.NewRow }
+                    elseif ($evArgs.PSObject.Properties['Row']) { $script:TrackedTableRow = [int]$evArgs.Row }
+                    elseif ($evArgs.PSObject.Properties['NewCell'] -and $evArgs.NewCell -and $evArgs.NewCell.PSObject.Properties['Y']) {
+                        $script:TrackedTableRow = [int]$evArgs.NewCell.Y
+                    }
+                }
+            }
+
             $script:LastToolPromptAt = [DateTimeOffset]::MinValue
             $invokeSelectedToolInstall = {
                 param([int]$RowIndex = -1)
@@ -2386,7 +2684,7 @@ function Start-PaladwinTui {
                 if ($sections[$secIdx] -ne 'Tools') { return $false }
                 $selRow = if ($RowIndex -ge 0) { $RowIndex } else { [int](& $getItemRow) }
                 if (-not $script:ToolRowMap -or -not $script:ToolRowMap.ContainsKey($selRow)) {
-                    $statusLabel.Text = "Select a tool row (row 1-$($script:CurrentState.Tools.Count)) and press Enter to install."
+                    $statusLabel.Text = "Row $selRow is not a tool row. Select rows 1-$($script:CurrentState.Tools.Count) and press Enter."
                     return $true
                 }
                 $script:LastToolPromptAt = $now
@@ -2418,6 +2716,7 @@ function Start-PaladwinTui {
                 if ($confirmed) {
                     try {
                         $statusLabel.Text = "Installing $toolName..."
+                        if ($statusLabel.PSObject.Methods['SetNeedsDraw']) { $statusLabel.SetNeedsDraw() }
                         $null = Invoke-PaladwinToolInstall -ToolName $toolName
                         $script:CurrentState.Tools = @(Get-ToolInstallStatus -InstallDir $script:Workspace.BaseDirectory)
                         & $updateNavBadges; & $renderView
@@ -2431,22 +2730,22 @@ function Start-PaladwinTui {
                 return $true
             }
 
-            # Terminal.Gui v2 TableView fires CellActivated (passing Row directly) and ListView fires OpenSelectedItem/Accepted on Enter.
-            foreach ($actEvent in @('CellActivated', 'OpenSelectedItem', 'Accepted')) {
-                if ($itemList.PSObject.Methods["add_$actEvent"]) {
-                    $null = & $bindEvent $itemList @($actEvent) {
-                        param($sender, $evArgs)
-                        $evRow = -1
-                        if ($null -ne $evArgs) {
-                            if ($evArgs.PSObject.Properties['Row']) { $evRow = [int]$evArgs.Row }
-                            elseif ($evArgs.PSObject.Properties['Item']) { $evRow = [int]$evArgs.Item }
-                        }
-                        $null = & $invokeSelectedToolInstall -RowIndex $evRow
+            # Bind each activation event independently so one mismatched v2 signature never disables KeyDown or the other events.
+            foreach ($actEvent in @('CellActivated', 'OpenSelectedItem', 'Accepted', 'Accepting')) {
+                $null = & $bindSafe $itemList $actEvent {
+                    param($sender, $evArgs)
+                    $evRow = -1
+                    if ($null -ne $evArgs) {
+                        if ($evArgs.PSObject.Properties['Row']) { $evRow = [int]$evArgs.Row }
+                        elseif ($evArgs.PSObject.Properties['Item']) { $evRow = [int]$evArgs.Item }
+                    }
+                    if (& $invokeSelectedToolInstall -RowIndex $evRow) {
+                        & $markHandled $evArgs
                     }
                 }
             }
 
-            $null = & $bindEvent $itemList @('KeyDown') {
+            $null = & $bindSafe $itemList 'KeyDown' {
                 param($sender, $key)
                 $k = & $getKeyName $key
                 if (& $handleGlobalFKey $k) { & $markHandled $key; return }
@@ -2467,7 +2766,7 @@ function Start-PaladwinTui {
             for ($bi = 0; $bi -lt $buttons.Count; $bi++) {
                 $btnIdx = $bi
                 $btnRef = $buttons[$bi]
-                $null = & $bindEvent $btnRef @('KeyDown') {
+                $null = & $bindSafe $btnRef 'KeyDown' {
                     param($sender, $key)
                     $k = & $getKeyName $key
                     if (& $handleGlobalFKey $k) { & $markHandled $key; return }
@@ -2489,12 +2788,12 @@ function Start-PaladwinTui {
             # Put initial focus on the Sections sidebar for immediate arrow-key browsing.
             $null = $navList.SetFocus()
         } catch {
-            # Non-fatal: keep TUI running even if a v2 key event signature differs.
+            $statusLabel.Text = "Key handler error: $($_.Exception.Message)"
         }
 
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $secCardFrame, $listBox, $statusLabel, $btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
+        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $secCardFrame, $listBox, $statusLabel, $hotkeyLabel, $btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
 
         $script:LastRenderedSection = ''
         $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow
