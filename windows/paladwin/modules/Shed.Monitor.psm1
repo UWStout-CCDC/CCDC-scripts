@@ -204,13 +204,19 @@ function Invoke-MonitorCollectorDirect {
     try {
         switch ($CollectorName) {
             'Network' {
-                $cfgs = @(Get-NetIPConfiguration -ErrorAction Stop)
-                $rows = foreach ($c in $cfgs) {
-                    $ips = @($(if ($c.PSObject.Properties['IPv4Address'] -and $c.IPv4Address) { $c.IPv4Address | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } })) -join ', '
-                    $gw = @($(if ($c.PSObject.Properties['IPv4DefaultGateway'] -and $c.IPv4DefaultGateway) { $c.IPv4DefaultGateway | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } })) -join ', '
-                    $dns = @($(if ($c.PSObject.Properties['DNSServer'] -and $c.DNSServer) { $c.DNSServer | Where-Object { $_ -and $_.PSObject.Properties['ServerAddresses'] -and $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } })) -join ', '
+                # Avoid Get-NetIPConfiguration: on Server 2022 it trips Set-StrictMode -Version Latest with missing "ifIndex".
+                $adapters = @(Get-NetAdapter -ErrorAction Stop)
+                $ipRows = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+                $rtRows = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
+                $dnsRows = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+                $rows = foreach ($a in $adapters) {
+                    $ifIdx = if ($a.PSObject.Properties['InterfaceIndex']) { [int]$a.InterfaceIndex } else { [int]$a.ifIndex }
+                    $ips = @($ipRows | Where-Object { [int]$_.InterfaceIndex -eq $ifIdx } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ', '
+                    $gw = @($rtRows | Where-Object { [int]$_.InterfaceIndex -eq $ifIdx -and $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | ForEach-Object { $_.NextHop } | Select-Object -Unique) -join ', '
+                    $dns = @($dnsRows | Where-Object { [int]$_.InterfaceIndex -eq $ifIdx -and $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Select-Object -Unique) -join ', '
                     $status = if ($ips) { 'OK' } else { 'WARN' }
-                    New-MonitorRow "net/$($c.InterfaceIndex)" 'Network' $status $c.InterfaceAlias "IP: $ips | GW: $gw | DNS: $dns" $c.InterfaceDescription "$ips|$gw|$dns" $nowStr
+                    $desc = if ($a.PSObject.Properties['InterfaceDescription']) { [string]$a.InterfaceDescription } else { '' }
+                    New-MonitorRow "net/$ifIdx" 'Network' $status ([string]$a.Name) "IP: $ips | GW: $gw | DNS: $dns" $desc "$ips|$gw|$dns" $nowStr
                 }
                 return [PSCustomObject]@{ Success = $true; Rows = @($rows); Cursors = $Cursors; Error = $null }
             }
@@ -261,7 +267,7 @@ function Invoke-MonitorCollectorDirect {
             }
             'Connectivity' {
                 $rows = [Collections.Generic.List[object]]::new()
-                $gws = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['IPv4DefaultGateway'] -and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4DefaultGateway } | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } | Select-Object -Unique)
+                $gws = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | ForEach-Object { $_.NextHop } | Select-Object -Unique)
                 foreach ($gw in $gws) {
                     $ok = Test-Connection -TargetName $gw -Count 1 -TimeoutSeconds 2 -Quiet -ErrorAction SilentlyContinue
                     $rows.Add((New-MonitorRow "conn/gw/$gw" 'Connectivity' $(if ($ok) { 'OK' } else { 'FAIL' }) "Gateway $gw" $(if ($ok) { 'ICMP reachable' } else { 'ICMP unreachable' }) '' "$ok" $nowStr))

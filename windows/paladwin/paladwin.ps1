@@ -207,6 +207,50 @@ function Get-AdSectionSummary {
     }
 }
 
+function Get-GroupPolicySummary {
+    param([bool]$IsDomainController = $false)
+    $gpos = @(); $links = @(); $errText = $null
+    if (-not (Get-Command Get-GPO -ErrorAction SilentlyContinue)) {
+        return [PSCustomObject]@{ Available = $false; Gpos = @(); Links = @(); Error = 'GroupPolicy module not available.' }
+    }
+    try {
+        $gpos = @(Get-GPO -All -ErrorAction Stop | Sort-Object DisplayName | ForEach-Object {
+            [PSCustomObject]@{
+                DisplayName      = [string]$_.DisplayName
+                GpoStatus        = [string]$_.GpoStatus
+                ModificationTime = if ($_.PSObject.Properties['ModificationTime'] -and $_.ModificationTime) { ([datetime]$_.ModificationTime).ToString('yyyy-MM-dd') } else { '' }
+                WmiFilter        = if ($_.PSObject.Properties['WmiFilter'] -and $_.WmiFilter) { [string]$_.WmiFilter.Name } else { 'None' }
+            }
+        })
+    } catch {
+        $errText = $_.Exception.Message
+    }
+    if ($IsDomainController -and (Get-Command Get-GPInheritance -ErrorAction SilentlyContinue) -and (Get-Command Get-ADDomain -ErrorAction SilentlyContinue)) {
+        try {
+            $domDn = (Get-ADDomain -Server 'localhost' -ErrorAction Stop).DistinguishedName
+            $inh = Get-GPInheritance -Target $domDn -ErrorAction Stop
+            if ($inh -and $inh.PSObject.Properties['GpoLinks'] -and $inh.GpoLinks) {
+                $links = @($inh.GpoLinks | ForEach-Object {
+                    [PSCustomObject]@{
+                        DisplayName = [string]$_.DisplayName
+                        Enabled     = [bool]$_.Enabled
+                        Enforced    = [bool]$_.Enforced
+                        Order       = if ($_.PSObject.Properties['Order']) { [int]$_.Order } else { 0 }
+                    }
+                })
+            }
+        } catch {
+            if (-not $errText) { $errText = $_.Exception.Message }
+        }
+    }
+    [PSCustomObject]@{
+        Available = ($null -eq $errText -or $gpos.Count -gt 0)
+        Gpos      = $gpos
+        Links     = $links
+        Error     = $errText
+    }
+}
+
 function Get-AccountsSectionSummary {
     param($HostProfile)
     $users = @(); $groups = @(); $cleanup = @(); $errText = $null; $cleanupErr = $null
@@ -225,10 +269,12 @@ function Get-AccountsSectionSummary {
     } catch {
         $errText = $_.Exception.Message
     }
+    $gpoSummary = Get-GroupPolicySummary -IsDomainController ([bool]$HostProfile.IsDomainController)
     [PSCustomObject]@{
         Users        = $users
         Groups       = $groups
         CleanupPlan  = $cleanup
+        GroupPolicy  = $gpoSummary
         Error        = $errText
         CleanupError = $cleanupErr
     }
@@ -609,7 +655,13 @@ function Get-HomeCardData {
     $acLine1 = if ($ac -and -not $ac.Error) { "Users   : $uTot ($uOn on / $($uTot - $uOn) off)" }
                elseif ($ac -and $ac.Error) { '[WARN] Accounts unavailable' }
                else { 'Users   : n/a' }
-    $acLine2 = if ($ac -and -not $ac.Error) { "Groups  : $gTot total" } else { 'Groups  : n/a' }
+    $acLine2 = if ($ac -and $ac.PSObject.Properties['GroupPolicy'] -and $ac.GroupPolicy -and $ac.GroupPolicy.Available) {
+        "Groups  : $gTot total | GPOs: $(@($ac.GroupPolicy.Gpos).Count)"
+    } elseif ($ac -and -not $ac.Error) {
+        "Groups  : $gTot total | GPOs: n/a"
+    } else {
+        'Groups  : n/a'
+    }
     $acLine3 = if ($cleanCnt -gt 0) { "[WARN] Cleanup: $cleanCnt privileged" } else { '[OK  ] Cleanup: 0 flagged' }
     $acTone = if (($ac -and $ac.Error) -or $cleanCnt -gt 0) { 'Warn' } else { 'Ok' }
 
@@ -762,6 +814,183 @@ $script:PaladwinBanner = (@'
 $script:SectionNames = @('Home', 'AD', 'DNS', 'WinRM', 'Accounts & Groups', 'Hardening', 'Scraper', 'Tools', 'Firewall', 'Net & Queries', 'Logs & Audit', 'Backups & Actions')
 $script:ShortNav = @('1:Home', '2:AD', '3:DNS', '4:WinRM', '5:Accts', '6:Hard', '7:Scrp', '8:Tools', '9:FW', '0:Net', '-:Logs', '=:Bkup')
 
+function Get-SectionSummaryCard {
+    param([object]$State, [string]$Section)
+    $alerts = Get-ScoredServiceAlerts -State $State
+    switch ($Section) {
+        'AD' {
+            $svcs = if ($State.AdInfo) { @($State.AdInfo.Services) } else { @() }
+            $up = @($svcs | Where-Object Status -EQ 'Running').Count
+            $bk = @($State.Backups | Where-Object { $_.Kind -in @('AD', 'Other') }).Count
+            $kVer = if ($State.AdInfo -and $State.AdInfo.Krbtgt) { "v$($State.AdInfo.Krbtgt.Version)" } else { 'n/a' }
+            $tone = if ($alerts.AdDown) { 'Fail' } elseif ($svcs.Count -gt 0 -and $up -lt $svcs.Count) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'AD Overview'; Tone = $tone; Lines = @(
+                "Services : $(Format-AsciiBar $up $svcs.Count 6) $up/$($svcs.Count) Running | krbtgt=$kVer"
+                "AD CS Web: $(if ($State.AdInfo) { $State.AdInfo.AdcsWeb } else { 'n/a' }) | AD/Other Backups: $bk"
+            ) }
+        }
+        'DNS' {
+            $probes = @($State.DnsProbes)
+            $pOk = @($probes | Where-Object Passed).Count
+            $zones = if ($State.Dns) { @($State.Dns.Zones).Count } else { 0 }
+            $bk = @($State.Backups | Where-Object Kind -EQ 'DNS').Count
+            $tone = if ($alerts.DnsDown) { 'Fail' } elseif ($probes.Count -gt 0 -and $pOk -lt $probes.Count) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'DNS Overview'; Tone = $tone; Lines = @(
+                "Probes   : $(Format-AsciiBar $pOk $probes.Count 6) $pOk/$($probes.Count) PASS | Zones: $zones"
+                "Backups  : $bk saved | Console keys: [D] DNS Backup | [L] DNS Logging"
+            ) }
+        }
+        'WinRM' {
+            $w = $State.WinRm
+            $bk = @($State.Backups | Where-Object Kind -EQ 'WinRM').Count
+            $tone = if ($alerts.WinRmDown) { 'Fail' } elseif ($w -and $w.Error) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'WinRM Overview'; Tone = $tone; Lines = @(
+                "Service  : $(if ($w) { "$($w.ServiceStatus) ($($w.ServiceStartType)) | CBT=$($w.CbtHardeningLevel)" } else { 'Unknown' })"
+                "Listeners: $(if ($w) { @($w.Listeners).Count } else { 0 }) | FW Rules: $(if ($w) { @($w.FirewallRules).Count } else { 0 }) | Backups: $bk"
+            ) }
+        }
+        'Accounts & Groups' {
+            $ac = $State.Accounts
+            $uTot = if ($ac -and -not $ac.Error) { @($ac.Users).Count } else { 0 }
+            $uOn = if ($ac -and -not $ac.Error) { @($ac.Users | Where-Object Enabled).Count } else { 0 }
+            $gTot = if ($ac -and -not $ac.Error) { @($ac.Groups).Count } else { 0 }
+            $cCnt = if ($ac -and -not $ac.Error) { @($ac.CleanupPlan).Count } else { 0 }
+            $gpoText = if ($ac -and $ac.PSObject.Properties['GroupPolicy'] -and $ac.GroupPolicy -and $ac.GroupPolicy.Available) { "$(@($ac.GroupPolicy.Gpos).Count) GPOs ($(@($ac.GroupPolicy.Links).Count) root links)" } else { 'n/a' }
+            $tone = if ($ac -and $ac.Error) { 'Warn' } elseif ($cCnt -gt 0) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Accounts & GPO Overview'; Tone = $tone; Lines = @(
+                "Users    : $uTot ($uOn enabled / $($uTot - $uOn) disabled) | Groups: $gTot"
+                "Cleanup  : $cCnt flagged | Group Policy: $gpoText"
+            ) }
+        }
+        'Hardening' {
+            $hd = $State.Hardening
+            $svcBad = @($State.Services | Where-Object { ($_.Group -eq 'Essential' -and $_.Status -ne 'Running') -or ($_.Group -eq 'RemoteAccess' -and $_.Status -eq 'Running') }).Count
+            $rt = if ($hd -and $hd.Defender) { $hd.Defender.RealTimeEnabled } else { $null }
+            $excl = if ($hd) { @($hd.Exclusions).Count } else { 0 }
+            $tone = if ($rt -eq $false) { 'Fail' } elseif ($svcBad -gt 0 -or $excl -gt 0) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Hardening Overview'; Tone = $tone; Lines = @(
+                "Defender : RT=$(if ($null -eq $rt) { 'n/a' } else { $rt }) | Exclusions: $excl"
+                "Services : $svcBad needing attention | Policy entries: $(if ($hd -and $hd.SecurityPolicy) { $hd.SecurityPolicy.Count } else { 0 })"
+            ) }
+        }
+        'Scraper' {
+            $scr = @($State.Scraper)
+            $hi = @($scr | Where-Object Severity -EQ 'HIGH').Count
+            $wa = @($scr | Where-Object Severity -EQ 'WARN').Count
+            $tone = if ($hi -gt 0) { 'Fail' } elseif ($wa -gt 0) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Scraper Overview'; Tone = $tone; Lines = @(
+                "Findings : $hi HIGH | $wa WARN | $($scr.Count) total"
+                "Console  : [S] Hotspot Scrape Scan (read-only triage)"
+            ) }
+        }
+        'Tools' {
+            $tools = @($State.Tools)
+            $tOk = @($tools | Where-Object Installed).Count
+            $fbs = @($State.Fallbacks)
+            $fOk = @($fbs | Where-Object Exists).Count
+            $tone = if ($tools.Count -gt 0 -and $tOk -lt $tools.Count) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Tools Overview'; Tone = $tone; Lines = @(
+                "Tools    : $(Format-AsciiBar $tOk $tools.Count 6) $tOk/$($tools.Count) installed | Scripts: $fOk/$($fbs.Count)"
+                "Action   : RightArrow into list, select a tool row, press Enter to install"
+            ) }
+        }
+        'Firewall' {
+            $fv = $State.FirewallView
+            $profs = if ($fv) { @($fv.Profiles) } else { @() }
+            $pOn = @($profs | Where-Object Enabled).Count
+            $conf = if ($fv) { @($fv.ScopeConflicts).Count } else { 0 }
+            $blk = if ($fv) { @($fv.ScoredBlocks).Count } else { 0 }
+            $tone = if ($blk -gt 0 -or ($profs.Count -gt 0 -and $pOn -lt $profs.Count)) { 'Fail' } elseif ($conf -gt 0) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Firewall Overview'; Tone = $tone; Lines = @(
+                "Profiles : $(Format-AsciiBar $pOn $profs.Count 3) $pOn/$($profs.Count) On | Conflicts: $conf | Scored Blk: $blk"
+                "Rules    : $(if ($fv) { @($fv.Rows).Count } else { 0 }) active | Legacy editable: $(if ($fv) { @($fv.EditableLegacy).Count } else { 0 })"
+            ) }
+        }
+        'Net & Queries' {
+            $hp = $State.HostProfile
+            $evCnt = @($State.MonitorRows | Where-Object Section -EQ 'Events').Count
+            [PSCustomObject]@{ Title = 'Network Overview'; Tone = 'Ok'; Lines = @(
+                "Ports    : $(@($hp.ListeningPorts).Count) listening | $($hp.ConnectionsCount) active est. | Hosts: $(@($State.HostsOverrides).Count)"
+                "Monitor  : $evCnt collected event entries | Live IP/DNS/GW checks active"
+            ) }
+        }
+        'Logs & Audit' {
+            $ap = @($State.AuditPolicy)
+            $apOk = @($ap | Where-Object Compliant).Count
+            $tone = if ($ap.Count -gt 0 -and $apOk -lt $ap.Count) { 'Warn' } else { 'Ok' }
+            [PSCustomObject]@{ Title = 'Logs & Audit Overview'; Tone = $tone; Lines = @(
+                "AuditPol : $(Format-AsciiBar $apOk $ap.Count 6) $apOk/$($ap.Count) compliant | Activity: $(@($State.MonitorActivity).Count)"
+                "Console  : [A] Apply AuditPol & PS Logging | [L] Enable DNS Logging"
+            ) }
+        }
+        default {
+            $bks = @($State.Backups)
+            [PSCustomObject]@{ Title = 'Backups & Actions Overview'; Tone = 'Ok'; Lines = @(
+                "Backups  : $($bks.Count) total (AD=$(@($bks|Where-Object Kind -EQ 'AD').Count) DNS=$(@($bks|Where-Object Kind -EQ 'DNS').Count) WinRM=$(@($bks|Where-Object Kind -EQ 'WinRM').Count) FW=$(@($bks|Where-Object Kind -EQ 'Firewall').Count))"
+                "Actions  : $(@($State.RecentActions).Count) logged in paladwin-actions.jsonl"
+            ) }
+        }
+    }
+}
+
+function Start-PaladwinApp {
+    param([Parameter(Mandatory = $true)][string]$AppName)
+    $sys32 = Join-Path $env:SystemRoot 'System32'
+    switch ($AppName) {
+        'DnsMgmt' {
+            $msc = Join-Path $sys32 'dnsmgmt.msc'
+            if (-not (Test-Path -LiteralPath $msc -PathType Leaf)) { return 'dnsmgmt.msc not found (RSAT DNS tools missing).' }
+            Start-Process -FilePath 'mmc.exe' -ArgumentList $msc | Out-Null
+            return 'Opened DNS Manager (dnsmgmt.msc).'
+        }
+        'ADUC' {
+            $msc = Join-Path $sys32 'dsa.msc'
+            if (-not (Test-Path -LiteralPath $msc -PathType Leaf)) { return 'dsa.msc not found (RSAT ADUC missing).' }
+            Start-Process -FilePath 'mmc.exe' -ArgumentList $msc | Out-Null
+            return 'Opened Active Directory Users & Computers (dsa.msc).'
+        }
+        'GPO' {
+            $gpmc = Join-Path $sys32 'gpmc.msc'
+            $gpedit = Join-Path $sys32 'gpedit.msc'
+            if (Test-Path -LiteralPath $gpmc -PathType Leaf) {
+                Start-Process -FilePath 'mmc.exe' -ArgumentList $gpmc | Out-Null
+                return 'Opened Group Policy Management (gpmc.msc).'
+            }
+            if (Test-Path -LiteralPath $gpedit -PathType Leaf) {
+                Start-Process -FilePath 'mmc.exe' -ArgumentList $gpedit | Out-Null
+                return 'Opened Local Group Policy Editor (gpedit.msc).'
+            }
+            return 'Neither gpmc.msc nor gpedit.msc was found.'
+        }
+        'Defender' {
+            try {
+                Start-Process -FilePath 'windowsdefender:' -ErrorAction Stop | Out-Null
+                return 'Opened Windows Security (Defender).'
+            } catch {
+                try {
+                    Start-Process -FilePath 'ms-settings:windowsdefender' -ErrorAction Stop | Out-Null
+                    return 'Opened Windows Defender settings.'
+                } catch {
+                    return 'Defender UI is unavailable on this Server install.'
+                }
+            }
+        }
+        'Firewall' {
+            $msc = Join-Path $sys32 'wf.msc'
+            if (-not (Test-Path -LiteralPath $msc -PathType Leaf)) { return 'wf.msc not found.' }
+            Start-Process -FilePath 'mmc.exe' -ArgumentList $msc | Out-Null
+            return 'Opened Firewall with Advanced Security (wf.msc).'
+        }
+        'Ncpa' {
+            Start-Process -FilePath 'control.exe' -ArgumentList 'ncpa.cpl' | Out-Null
+            return 'Opened Network Connections (ncpa.cpl).'
+        }
+        default {
+            return "Unknown launcher: $AppName"
+        }
+    }
+}
+
 function Invoke-PaladwinToolInstall {
     param([Parameter(Mandatory = $true)][string]$ToolName)
     $dlDir = $script:Workspace.DownloadsDirectory
@@ -859,7 +1088,7 @@ function Get-SectionLines {
                 @(if ($d.Logging) { "  Logging    : Level=$($d.Logging.EventLogLevel) Queries=$($d.Logging.Queries) Analytical=$($d.Logging.AnalyticalLogEnabled)" } else { '  Logging    : Unavailable' }) +
                 @('', '--- AD Locator & DNS Probes ---') +
                 @($State.DnsProbes | ForEach-Object { "  [$(if($_.Passed){'PASS'}else{'FAIL'})] $($_.Check) -> $($_.Details)" }) +
-                @('', '--- DNS Backups (F6 / [D] Backup | [Z] Restore) ---') +
+                @('', '--- DNS Backups ([D] Backup | [Z] Restore) ---') +
                 @(if ($dnsBackups.Count) { $dnsBackups | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No DNS backups saved yet.' })
             }
         }
@@ -887,6 +1116,31 @@ function Get-SectionLines {
                     })
                 } else {
                     $lines += '  [OK  ] No non-standard privileged memberships flagged.'
+                }
+                $lines += @('', '--- Group Policy (GPOs) ---')
+                $gpoInfo = if ($ac.PSObject.Properties['GroupPolicy']) { $ac.GroupPolicy } else { $null }
+                if (-not $gpoInfo) {
+                    $lines += '  Group Policy data not collected.'
+                } elseif ($gpoInfo.Error -and @($gpoInfo.Gpos).Count -eq 0) {
+                    $lines += "  [WARN] $($gpoInfo.Error)"
+                } else {
+                    if (@($gpoInfo.Gpos).Count) {
+                        $lines += @($gpoInfo.Gpos | ForEach-Object {
+                            $gTag = if ($_.GpoStatus -match 'Disabled') { 'WARN' } else { 'OK  ' }
+                            "  [$gTag] $($_.DisplayName.PadRight(32)) | $($_.GpoStatus.PadRight(22)) | Mod=$($_.ModificationTime) | WMI=$($_.WmiFilter)"
+                        })
+                    } else {
+                        $lines += '  No GPOs returned.'
+                    }
+                    $lines += @('', '--- Domain Root GPO Links ---')
+                    if (@($gpoInfo.Links).Count) {
+                        $lines += @($gpoInfo.Links | Sort-Object Order | ForEach-Object {
+                            $lTag = if ($_.Enabled) { 'ON ' } else { 'OFF' }
+                            "  [$lTag] #$($_.Order) $($_.DisplayName) | Enforced=$($_.Enforced)"
+                        })
+                    } else {
+                        $lines += '  No domain-root GPO links found (or unavailable).'
+                    }
                 }
                 $lines += @('', '--- AD / Local Users ---')
                 $lines += @($ac.Users | Sort-Object @{ Expression = 'Enabled'; Descending = $true }, Name | Select-Object -First 60 | ForEach-Object {
@@ -977,7 +1231,7 @@ function Get-SectionLines {
             ) + @(if ($winrmBackups.Count) { $winrmBackups | ForEach-Object { "  $($_.Name) | $($_.Path)" } } else { '  No WinRM backups saved yet.' })
         }
         'Scraper' {
-            @('--- Scraping Findings (F7 / [S] Run Hotspot Scan) ---') +
+            @('--- Scraping Findings ([S] Run Hotspot Scan) ---') +
             @(if (@($State.Scraper).Count) {
                 $State.Scraper | ForEach-Object {
                     "  [{0,-6}] [{1,-21}] {2} | {3}" -f $_.Severity, $_.Category, $_.Name, $_.Path
@@ -1035,8 +1289,8 @@ function Get-SectionLines {
             $evLogs = @($State.Scraper | Where-Object Category -EQ 'EventLogConfiguration')
             @(
                 '--- Logging Summary ---'
-                "  AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) (F8 / [A] Fix AuditPol & PS Logging)"
-                "  DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) (F9 / [L] Enable)" } else { 'Unavailable / Not installed' })"
+                "  AuditPol Compliance : $apOk / $($State.AuditPolicy.Count) ([A] Fix AuditPol & PS Logging)"
+                "  DNS Logging         : $(if ($State.Dns -and $State.Dns.Logging) { "Level=$($State.Dns.Logging.EventLogLevel) Queries=$($State.Dns.Logging.Queries) Analytical=$($State.Dns.Logging.AnalyticalLogEnabled) ([L] Enable)" } else { 'Unavailable / Not installed' })"
                 ''
                 '--- Audit Policy Subcategories ---'
             ) + @($State.AuditPolicy | ForEach-Object {
@@ -1585,9 +1839,22 @@ function Start-PaladwinTui {
         $null = $homeActFrame.Add($homeActLabel)
         $null = $homeGrid.Add($homeActFrame)
 
+        $secCardFrame = [Terminal.Gui.Views.FrameView]::new()
+        $secCardFrame.Title = 'Summary'
+        $secCardFrame.X = 26; $secCardFrame.Y = 11
+        $secCardFrame.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $secCardFrame.Height = 4
+        $secCardFrame.CanFocus = $false
+        $secCardLabel = [Terminal.Gui.Views.Label]::new()
+        $secCardLabel.X = 0; $secCardLabel.Y = 0
+        $secCardLabel.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $secCardLabel.Height = [Terminal.Gui.ViewBase.Dim]::Fill()
+        $secCardLabel.CanFocus = $false
+        $null = $secCardFrame.Add($secCardLabel)
+
         $listBox = [Terminal.Gui.Views.FrameView]::new()
         $listBox.Title = 'Items'
-        $listBox.X = 26; $listBox.Y = 11
+        $listBox.X = 26; $listBox.Y = 15
         $listBox.Width = [Terminal.Gui.ViewBase.Dim]::Fill()
         $listBox.Height = [Terminal.Gui.ViewBase.Dim]::Fill(3)
 
@@ -1691,13 +1958,16 @@ function Start-PaladwinTui {
                 $defShadow.SetValue($null, [Enum]::Parse($shadowType, 'None'))
             }
         } catch {}
-        $btnRefresh = [Terminal.Gui.Views.Button]::new(); $btnRefresh.Text = 'Refresh'; $btnRefresh.X = 0; $btnRefresh.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnDnsBackup = [Terminal.Gui.Views.Button]::new(); $btnDnsBackup.Text = 'DNS Bkup'; $btnDnsBackup.X = 14; $btnDnsBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnWinRmBackup = [Terminal.Gui.Views.Button]::new(); $btnWinRmBackup.Text = 'WinRM Bkup'; $btnWinRmBackup.X = 29; $btnWinRmBackup.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnAudit = [Terminal.Gui.Views.Button]::new(); $btnAudit.Text = 'AuditPol'; $btnAudit.X = 46; $btnAudit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnExport = [Terminal.Gui.Views.Button]::new(); $btnExport.Text = 'Export'; $btnExport.X = 61; $btnExport.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        $btnQuit = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text = 'Quit'; $btnQuit.X = 74; $btnQuit.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
-        foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)) {
+        # Bottom bar: keep Refresh and Quit, plus quick-launch buttons for Windows admin consoles (fits in 80 cols).
+        $btnRefresh  = [Terminal.Gui.Views.Button]::new(); $btnRefresh.Text  = 'Refresh';  $btnRefresh.X  = 0;  $btnRefresh.Y  = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnDnsMgmt  = [Terminal.Gui.Views.Button]::new(); $btnDnsMgmt.Text  = 'DNS';      $btnDnsMgmt.X  = 12; $btnDnsMgmt.Y  = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnAduc     = [Terminal.Gui.Views.Button]::new(); $btnAduc.Text     = 'ADUC';     $btnAduc.X     = 20; $btnAduc.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnGpo      = [Terminal.Gui.Views.Button]::new(); $btnGpo.Text      = 'GPO';      $btnGpo.X      = 29; $btnGpo.Y      = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnDefender = [Terminal.Gui.Views.Button]::new(); $btnDefender.Text = 'Defender'; $btnDefender.X = 37; $btnDefender.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnFirewall = [Terminal.Gui.Views.Button]::new(); $btnFirewall.Text = 'Firewall'; $btnFirewall.X = 50; $btnFirewall.Y = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnNcpa     = [Terminal.Gui.Views.Button]::new(); $btnNcpa.Text     = 'Net';      $btnNcpa.X     = 63; $btnNcpa.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        $btnQuit     = [Terminal.Gui.Views.Button]::new(); $btnQuit.Text     = 'Quit';     $btnQuit.X     = 71; $btnQuit.Y     = [Terminal.Gui.ViewBase.Pos]::AnchorEnd(1)
+        foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)) {
             if ($shadowType -and $b.PSObject.Properties['ShadowStyle']) {
                 try { $b.ShadowStyle = [Enum]::Parse($shadowType, 'None') } catch {}
             }
@@ -1848,6 +2118,8 @@ function Start-PaladwinTui {
                 & $setViewScheme $topLeftText $panelScheme
                 & $setViewScheme $topRight $frameScheme
                 & $setViewScheme $topRightText $panelScheme
+                & $setViewScheme $secCardFrame $frameScheme
+                & $setViewScheme $secCardLabel $itemsScheme
                 & $setViewScheme $listBox $frameScheme
                 & $setViewScheme $itemList $itemsScheme
                 & $setViewScheme $homeGrid $baseScheme
@@ -1856,7 +2128,7 @@ function Start-PaladwinTui {
                 & $setViewScheme $homeActFrame $frameScheme
                 & $setViewScheme $homeActLabel $itemsScheme
                 & $setViewScheme $statusLabel $statusScheme
-                foreach ($b in @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport)) { & $setViewScheme $b $btnScheme }
+                foreach ($b in @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa)) { & $setViewScheme $b $btnScheme }
                 & $setViewScheme $btnQuit $quitScheme
             }
         } catch {
@@ -1944,6 +2216,7 @@ function Start-PaladwinTui {
             $sec = $sections[$i]
             if ($sec -eq 'Home') {
                 $homeGrid.Visible = $true
+                $secCardFrame.Visible = $false
                 $listBox.Visible = $false
                 $script:LastRenderedSection = $sec
                 $cards = @(Get-HomeCardData -State $s)
@@ -1965,7 +2238,19 @@ function Start-PaladwinTui {
                 return
             }
             $homeGrid.Visible = $false
+            $secCardFrame.Visible = $true
             $listBox.Visible = $true
+            $secCard = Get-SectionSummaryCard -State $s -Section $sec
+            $secCardFrame.Title = if ($secCard.Tone -eq 'Fail') { "!! $($secCard.Title) !!" } else { $secCard.Title }
+            $secCardLabel.Text = ($secCard.Lines | ForEach-Object { ConvertTo-PaladwinSafeText $_ -SingleLine }) -join "`n"
+            if ($script:TuiSchemes -and $script:ApplyViewScheme) {
+                $scFrame = if ($secCard.Tone -eq 'Fail') { $script:TuiSchemes.Alert } else { $script:TuiSchemes.Frame }
+                $scLabel = if ($secCard.Tone -eq 'Fail') { $script:TuiSchemes.Alert }
+                           elseif ($secCard.Tone -eq 'Warn') { $script:TuiSchemes.Warn }
+                           else { $script:TuiSchemes.Items }
+                & $script:ApplyViewScheme $secCardFrame $scFrame
+                & $script:ApplyViewScheme $secCardLabel $scLabel
+            }
             $curItemIdx = & $getItemRow
             $prevItemSel = if ($script:LastRenderedSection -eq $sec -and $null -ne $curItemIdx -and $curItemIdx -ge 0) { [int]$curItemIdx } else { 0 }
             $script:LastRenderedSection = $sec
@@ -2018,50 +2303,35 @@ function Start-PaladwinTui {
             & $renderView
             $statusLabel.Text = "Refreshed at $($script:CurrentState.CollectedUtc)"
         }
-        $null = & $bindEvent $btnDnsBackup @('Accepted', 'Accepting', 'Clicked') {
-            try {
-                $res = Backup-DnsConfiguration -BackupRoot $script:Workspace.BackupsDirectory
-                $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
-                & $updateNavBadges
-                & $renderView
-                $statusLabel.Text = "DNS backup saved: $($res.Directory)"
-            } catch { $statusLabel.Text = "DNS backup failed: $($_.Exception.Message)" }
-        }
-        $null = & $bindEvent $btnWinRmBackup @('Accepted', 'Accepting', 'Clicked') {
-            try {
-                $res = Backup-WinRmConfiguration -BackupRoot $script:Workspace.BackupsDirectory
-                $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
-                & $updateNavBadges
-                & $renderView
-                $statusLabel.Text = "WinRM backup saved: $($res.Directory)"
-            } catch { $statusLabel.Text = "WinRM backup failed: $($_.Exception.Message)" }
-        }
-        $null = & $bindEvent $btnAudit @('Accepted', 'Accepting', 'Clicked') {
-            try {
-                $null = Set-AuditPolicyBaseline -ActionsFile $script:Workspace.ActionsFile
-                $script:CurrentState.AuditPolicy = @(Get-AuditPolicyStatus)
-                & $updateNavBadges
-                & $renderView
-                $statusLabel.Text = 'AuditPol and PowerShell logging enabled.'
-            } catch { $statusLabel.Text = "AuditPol failed: $($_.Exception.Message)" }
-        }
-        $null = & $bindEvent $btnExport @('Accepted', 'Accepting', 'Clicked') {
-            try {
-                $p = Export-PaladwinSnapshot -State $script:CurrentState
-                $statusLabel.Text = "Snapshot saved: $p"
-            } catch { $statusLabel.Text = "Export failed: $($_.Exception.Message)" }
+        $launchBtnMap = @(
+            @{ Btn = $btnDnsMgmt;  App = 'DnsMgmt' }
+            @{ Btn = $btnAduc;     App = 'ADUC' }
+            @{ Btn = $btnGpo;      App = 'GPO' }
+            @{ Btn = $btnDefender; App = 'Defender' }
+            @{ Btn = $btnFirewall; App = 'Firewall' }
+            @{ Btn = $btnNcpa;     App = 'Ncpa' }
+        )
+        foreach ($entry in $launchBtnMap) {
+            $appKey = $entry.App
+            $null = & $bindEvent $entry.Btn @('Accepted', 'Accepting', 'Clicked') {
+                try {
+                    $statusLabel.Text = Start-PaladwinApp -AppName $appKey
+                } catch {
+                    $statusLabel.Text = "Launch $appKey failed: $($_.Exception.Message)"
+                }
+            }.GetNewClosure()
         }
         $null = & $bindEvent $btnQuit @('Accepted', 'Accepting', 'Clicked') { $app.RequestStop() }
 
-        # Keyboard-only navigation + non-conflicting F-key hotkeys (so ListView letter type-ahead never blocks actions):
-        # - F5 Refresh | F6 DNS Backup | F7 Hotspot Scrape | F8 AuditPol | F9 DNS Logging
+        # Keyboard-only navigation + F-key app launchers:
+        # - F5 DNS (dnsmgmt.msc) | F6 ADUC | F7 GPO | F8 Defender | F9 Firewall (wf.msc) | F10 ncpa.cpl
         # - Enter on a Tools row -> install selected tool
         # - RightArrow on Sections -> Items; LeftArrow on Items -> Sections
         # - DownArrow at bottom of Sections/Items -> Bottom button bar (Refresh)
         # - UpArrow on any bottom button -> Items; LeftArrow/RightArrow wraps across bottom buttons
         # - Esc from anywhere -> Sections
         try {
-            $buttons = @($btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+            $buttons = @($btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
             $getKeyName = {
                 param($KeyObj)
                 if ($null -ne $KeyObj -and $KeyObj.PSObject.Properties['KeyCode']) { [string]$KeyObj.KeyCode } else { [string]$KeyObj }
@@ -2072,50 +2342,22 @@ function Start-PaladwinTui {
             }
             $handleGlobalFKey = {
                 param([string]$KName)
-                switch -Regex ($KName) {
-                    '^F5$' {
-                        $statusLabel.Text = 'Refreshing full inventory...'
-                        Update-MonitorState -State $MonitorState
-                        $script:CurrentState = Get-PaladwinState -SessionContext $SessionContext -MonitorState $MonitorState
-                        & $updateNavBadges; & $renderView
-                        $statusLabel.Text = "Refreshed at $($script:CurrentState.CollectedUtc)"
-                        return $true
+                $fKeyAppMap = @{
+                    'F5'  = 'DnsMgmt'
+                    'F6'  = 'ADUC'
+                    'F7'  = 'GPO'
+                    'F8'  = 'Defender'
+                    'F9'  = 'Firewall'
+                    'F10' = 'Ncpa'
+                }
+                if ($fKeyAppMap.ContainsKey($KName)) {
+                    $targetApp = $fKeyAppMap[$KName]
+                    try {
+                        $statusLabel.Text = Start-PaladwinApp -AppName $targetApp
+                    } catch {
+                        $statusLabel.Text = "Launch $targetApp failed: $($_.Exception.Message)"
                     }
-                    '^F6$' {
-                        try {
-                            $res = Backup-DnsConfiguration -BackupRoot $script:Workspace.BackupsDirectory
-                            $script:CurrentState.Backups = @(Get-PaladwinBackups -BackupsDirectory $script:Workspace.BackupsDirectory)
-                            & $updateNavBadges; & $renderView
-                            $statusLabel.Text = "DNS backup saved: $($res.Directory)"
-                        } catch { $statusLabel.Text = "DNS backup failed: $($_.Exception.Message)" }
-                        return $true
-                    }
-                    '^F7$' {
-                        try {
-                            $statusLabel.Text = 'Running Hotspot scraper scan...'
-                            $res = Invoke-ScraperCollection -ScanScope Hotspots -ReportDirectory (Join-Path $script:Workspace.LogsDirectory ("scrape-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))
-                            $script:CurrentState.Scraper = @($res.Findings)
-                            & $updateNavBadges; & $renderView
-                            $statusLabel.Text = "Scraper finished: $($res.Findings.Count) findings."
-                        } catch { $statusLabel.Text = "Scraper failed: $($_.Exception.Message)" }
-                        return $true
-                    }
-                    '^F8$' {
-                        try {
-                            $null = Set-AuditPolicyBaseline -ActionsFile $script:Workspace.ActionsFile
-                            $script:CurrentState.AuditPolicy = @(Get-AuditPolicyStatus)
-                            & $updateNavBadges; & $renderView
-                            $statusLabel.Text = 'AuditPol and PowerShell logging enabled.'
-                        } catch { $statusLabel.Text = "AuditPol failed: $($_.Exception.Message)" }
-                        return $true
-                    }
-                    '^F9$' {
-                        try {
-                            $res = Set-DnsLoggingBaseline -LogDirectory (Join-Path $script:Workspace.LogsDirectory 'dns-debug') -ActionsFile $script:Workspace.ActionsFile
-                            $statusLabel.Text = "DNS logging active: $($res.LogFilePath)"
-                        } catch { $statusLabel.Text = "DNS logging failed: $($_.Exception.Message)" }
-                        return $true
-                    }
+                    return $true
                 }
                 return $false
             }
@@ -2252,7 +2494,7 @@ function Start-PaladwinTui {
 
         & $updateNavBadges
         & $renderView
-        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $listBox, $statusLabel, $btnRefresh, $btnDnsBackup, $btnWinRmBackup, $btnAudit, $btnExport, $btnQuit)
+        $null = $window.Add($bannerFrame, $navFrame, $topRow, $homeGrid, $secCardFrame, $listBox, $statusLabel, $btnRefresh, $btnDnsMgmt, $btnAduc, $btnGpo, $btnDefender, $btnFirewall, $btnNcpa, $btnQuit)
 
         $script:LastRenderedSection = ''
         $script:LastTuiMonPoll = [DateTimeOffset]::UtcNow

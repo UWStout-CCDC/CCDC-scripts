@@ -310,10 +310,16 @@ function Get-PaladwinHostProfile {
     $role = Get-PaladwinServerRole -OsInfo $os -Services $services -HasSqlProcess $hasSqlProc -AdcsWebInstalled $adcsWeb
     $hasDns = [bool]($services | Where-Object Name -EQ 'DNS')
 
-    $ipCfg = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue)
-    $ipv4s = @($ipCfg | Where-Object { $_.PSObject.Properties['IPv4Address'] -and $_.IPv4Address } | ForEach-Object { $_.IPv4Address } | Where-Object { $_ } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
-    $gws = @($ipCfg | Where-Object { $_.PSObject.Properties['IPv4DefaultGateway'] -and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4DefaultGateway } | Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop } | ForEach-Object { $_.NextHop } | Select-Object -Unique)
-    $dnsList = @($ipCfg | Where-Object { $_.PSObject.Properties['DNSServer'] -and $_.DNSServer } | ForEach-Object { $_.DNSServer } | Where-Object { $_ -and $_.PSObject.Properties['ServerAddresses'] -and $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
+    # Avoid Get-NetIPConfiguration: on Server 2022 it trips Set-StrictMode -Version Latest with missing "ifIndex".
+    $ipv4s = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_ -and $_.IPAddress -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+        ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+    $gws = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Where-Object { $_ -and $_.PSObject.Properties['NextHop'] -and $_.NextHop -and $_.NextHop -ne '0.0.0.0' } |
+        ForEach-Object { $_.NextHop } | Select-Object -Unique)
+    $dnsList = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_ -and $_.PSObject.Properties['ServerAddresses'] -and $_.ServerAddresses } |
+        ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
 
     $procMap = @{}
     foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { $procMap[[int]$p.Id] = $p.ProcessName }
